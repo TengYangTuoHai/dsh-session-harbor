@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
-import { apply, createNativeResourceHandler } from './index.js';
+import { apply, createNativeResourceHandler, inject } from './index.js';
 import { REMOTE_INDEX_DOMAIN } from './remote-index.js';
 import { SshService } from './ssh/ssh-service.js';
 import { RemoteBridge } from './ssh/remote-bridge.js';
@@ -92,6 +92,13 @@ async function fixture(options = {}) {
 }
 
 const signal = () => new AbortController().signal;
+
+test('the host declares the connection authentication sub-service that admission resolves', async () => {
+  // DSH resolves `connection.authentication` through the calling plugin's inject
+  // declarations, so `connection.admit()` throws on every request without it.
+  assert.ok(inject.includes('connection'), 'the connection service itself');
+  assert.ok(inject.includes('connection.authentication'), 'the credential verifier admit() resolves');
+});
 
 async function readPlacement(host, cursor = {}, requestSignal = signal()) {
   const response = await host.call('t3-session-sidebar/snapshot', cursor, requestSignal);

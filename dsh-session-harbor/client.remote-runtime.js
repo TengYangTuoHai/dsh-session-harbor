@@ -6,7 +6,7 @@ window.__ModuleLoader__.load({
 'use strict';
 const transport = (() => {
 /**
- * Per-device ConnectionHandle for the installed DSH 0.2.2-rc.3 API Gateway.
+ * Per-device ConnectionHandle for the installed DSH 0.3.0-rc.1 API Gateway.
  * RPC decoding and recovery semantics follow @deepseek-ai/dsh-client-connection
  * src/client/{index,connection,rpc,socket}.ts; no DSH runtime imports are needed.
  */

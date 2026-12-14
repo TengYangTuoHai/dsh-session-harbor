@@ -2286,7 +2286,7 @@ window.__ModuleLoader__.load({
                     h('span', { className: 't3-actions', onClick: event => event.stopPropagation() },
                       h('button', { className: 't3-icon-button', 'data-pinned': remote.pinned, type: 'button', disabled: !canVerb || busy, title: t(pinAction), 'aria-label': `${t(pinAction)}: ${title}`, onClick: () => { void actRemote(machine.targetId, remote.sessionId, pinAction); } }, h(PinIcon, { filled: remote.pinned, size: 14 })),
                       h('button', { className: 't3-icon-button', type: 'button', disabled: !canVerb || busy, title: t(settleAction), 'aria-label': `${t(settleAction)}: ${title}`, onClick: () => { void actRemote(machine.targetId, remote.sessionId, settleAction); } }, h(SettledIcon, { restored: remote.settled })),
-                      renderFactorySlot('contextMenu.button', { target, label: `${t('more')}: ${title}`, className: 't3-icon-button' })))),
+                      renderFactorySlot('contextMenu.button', { target, label: `${t('more')}: ${title}`, size: 'row' })))),
                 titleLine(!canOpen));
             }
 
@@ -2308,7 +2308,7 @@ window.__ModuleLoader__.load({
               h('span', { className: 't3-actions', onClick: event => event.stopPropagation() },
                 h('button', { className: 't3-icon-button', 'data-pinned': isPinned, type: 'button', disabled: busy, title: t(pinAction), 'aria-label': `${t(pinAction)}: ${title}`, onClick: () => act(id, pinAction) }, h(PinIcon, { filled: isPinned, size: 14 })),
                 h('button', { className: 't3-icon-button', type: 'button', disabled: busy, title: t(settleAction), 'aria-label': `${t(settleAction)}: ${title}`, onClick: () => act(id, settleAction) }, h(SettledIcon, { restored: isSettled })),
-                renderFactorySlot('contextMenu.button', { target, label: `${t('more')}: ${title}`, className: 't3-icon-button' })));
+                renderFactorySlot('contextMenu.button', { target, label: `${t('more')}: ${title}`, size: 'row' })));
             const topLine = h('div', { className: 't3-top' },
               isPinned && h('span', { className: 't3-pin', 'aria-hidden': true }, h(PinIcon, { filled: true, size: 12 })),
               h('span', { className: 't3-proj' }, workspaceLabel.get(id) || pathLabel(session.cwd)),

@@ -42,7 +42,7 @@
 
 ## 部署与验证
 
-本机插件支持 DSH `0.2.2-rc.3` 和 `0.2.2-rc.5`。在「设置 → Session Harbor SSH」管理设备连接。Host 通过 OpenSSH 建立隧道并为内嵌会话转发 HTTP 与 WebSocket。启动时按已保存的设备 ID 清理已失效的本地镜像。远端的 settled 和 placement 实时同步依赖远端安装本侧栏插件，原生会话依赖匹配 release 的可信官方 Client 图和远端 Web 能力。
+本机插件支持 DSH `0.3.0-rc.1` 及后续 `0.3.x` 版本。在「设置 → Session Harbor SSH」管理设备连接。Host 通过 OpenSSH 建立隧道并为内嵌会话转发 HTTP 与 WebSocket。启动时按已保存的设备 ID 清理已失效的本地镜像。远端的 settled 和 placement 实时同步依赖远端安装本侧栏插件，原生会话依赖匹配 release 的可信官方 Client 图和远端 Web 能力。
 
 同一 DSH 数据目录中的 Session Harbor 进程共用一个 SQLite 数据库。首次打开时导入旧版的完成标记和空闲会话迁移进度。完成或重新激活会按会话写入数据库，有待响应的状态请求每 500 毫秒检查其他进程的提交。跨设备仍使用原有 RPC。升级后需要让会话所属机器上的本机和 SSH DSH 进程都加载新版插件。原生置顶和运行状态仍来自各自的 DSH 进程。
 

@@ -15,7 +15,7 @@ import { SshService } from './ssh/ssh-service.js';
 import { RemoteBridge } from './ssh/remote-bridge.js';
 import { createSshSettingsHandler, mountSshTransport, sshTargetsSpec, SSH_SETTINGS_PATH } from './ssh/host.js';
 
-export const inject = ['storageDomain', 'workspaceRegistry', 'workspaceController', 'sessionController', 'connection', 'tools'];
+export const inject = ['storageDomain', 'workspaceRegistry', 'workspaceController', 'sessionController', 'connection', 'connection.authentication', 'tools'];
 
 // Preserve the on-disk domain when users replace the old bundle.
 const DOMAIN = 'local_t3_session_sidebar';
