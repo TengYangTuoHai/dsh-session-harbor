@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
@@ -387,6 +387,24 @@ export async function apply(ctx) {
   ctx.inject(['webServer'], host => {
     if (remoteClosed) return;
     const { webServer, connection } = host;
+    const mobileClientHash = createHash('sha256');
+    for (const file of ['./client.js', './client.remote-runtime.js']) {
+      mobileClientHash.update(readFileSync(new URL(file, import.meta.url)));
+    }
+    const mobileClient = mobileClientHash.digest('hex');
+    host.effect(() => webServer.register({
+      kind: 'exact', path: '/t3-mobile/bootstrap',
+      handler(req, res) {
+        const admission = connection.admit(req);
+        const status = 'rejection' in admission ? admission.rejection
+          : admission.peer.principal.kind !== 'owner' ? 403
+          : req.method !== 'GET' ? 405 : 200;
+        const headers = { 'cache-control': 'no-store', 'content-type': 'text/html; charset=utf-8' };
+        if (status !== 200) { res.writeHead(status, headers).end(); return; }
+        const markup = webServer.renderIndex('<head><!--dsh-mobile-head--></head><body><!--dsh-mobile-body--></body>', admission.peer);
+        res.writeHead(200, { ...headers, 'x-dsh-mobile-client': mobileClient }).end(markup);
+      },
+    }));
     let disposed = false;
     let domain;
     let ssh;

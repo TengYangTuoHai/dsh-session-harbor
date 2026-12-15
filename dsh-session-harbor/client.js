@@ -10,6 +10,7 @@ window.__ModuleLoader__.load({
     } = require('@deepseek-ai/dsh-client-ui-primitives');
     const h = React.createElement;
     const NS = 't3-session-sidebar';
+    const sshOnly = window.__DSH_MOBILE_REMOTE_ONLY__ === true;
     const GROUPS = ['pinned', 'active', 'working', 'settled'];
     const DEFAULT_COLLAPSED = Object.freeze({ working: true, settled: true });
     const dictionaries = {
@@ -737,6 +738,14 @@ window.__ModuleLoader__.load({
       .t3-icon-button[data-pinned=true]{color:var(--dsw-alias-brand-primary)}
       .t3-row:hover .t3-actions,.t3-row:focus-within .t3-actions,.t3-row:has([aria-expanded=true]) .t3-actions{position:static;opacity:1;pointer-events:auto}
       .t3-row:hover .t3-pin,.t3-row:focus-within .t3-pin,.t3-row:has([aria-expanded=true]) .t3-pin{display:none}
+      @media (hover: none) and (pointer: coarse){
+        .t3-row{min-height:48px;padding-inline-end:48px}
+        .t3-row .t3-slot{position:static}
+        .t3-row .t3-slot .t3-actions{position:absolute;inset-inline:auto 2px;top:50%;transform:translateY(-50%);opacity:1;pointer-events:auto}
+        .t3-actions .t3-icon-button{display:none}
+        .t3-actions [data-context-menu-trigger]{width:44px;height:44px}
+        .t3-row .t3-top .t3-pin{display:inline-flex}
+      }
       .t3-footer{display:inline-flex;align-items:center;gap:8px;flex:1 1 0;width:100%;min-width:0;height:32px;padding:0 10px;overflow:hidden;color:var(--dsw-alias-label-primary);font-size:13px;text-align:left;white-space:nowrap}
       .t3-footer svg{flex:none}
       .t3-footer[data-wide=false]{flex:none;width:32px;justify-content:center;padding:0}
@@ -1093,6 +1102,7 @@ window.__ModuleLoader__.load({
       const { targetId, workspaceId } = saved;
       const context = Sidebar.context;
       if (targetId === null) {
+        if (sshOnly) return false;
         if (!context.workspaces.list.getSnapshot().items.some(project => project.workspaceId === workspaceId)) return false;
         context.uiWorkspace.startSession(workspaceId);
         return true;
@@ -1185,6 +1195,7 @@ window.__ModuleLoader__.load({
       return { device: runtime.ctx, connectionId };
     }
     async function localDefaultPresetOn(device) {
+      if (sshOnly) return undefined;
       const local = Sidebar.context;
       try {
         const [configured, available] = await Promise.all([
@@ -1230,6 +1241,9 @@ window.__ModuleLoader__.load({
       const activePanel = usePanelInfo(info => info.activePanelId);
       React.useEffect(() => {
         if (Sidebar.context.layout.panelInfo.getSnapshot().activePanelId !== DEVICE_PANEL && runtimeSnapshot.active) deactivateDevice();
+      }, [activePanel]);
+      React.useEffect(() => {
+        if (sshOnly && activePanel === null && !restorePending) chooseDeviceProject();
       }, [activePanel]);
       const remote = useRemoteMachines(Sidebar.context);
       React.useEffect(() => {
@@ -1444,8 +1458,8 @@ window.__ModuleLoader__.load({
       React.useEffect(() => () => request.current?.abort(), []);
       const local = targetId === null;
       const machine = snapshot?.targets?.[targetId];
-      const online = local || canManageDevice(targetId);
-      const projects = (local ? (workspaces?.items ?? []).slice() : Object.values(snapshot?.workspaces ?? {}).filter(item => item.targetId === targetId))
+      const online = local ? !sshOnly : canManageDevice(targetId);
+      const projects = (local ? (sshOnly ? [] : (workspaces?.items ?? []).slice()) : Object.values(snapshot?.workspaces ?? {}).filter(item => item.targetId === targetId))
         .sort((a, b) => (a.title || a.path).localeCompare(b.title || b.path));
       const start = async workspaceId => {
         if (request.current || !online) return;
@@ -1564,6 +1578,7 @@ window.__ModuleLoader__.load({
         flow.adding && h(AddProjectDialog, { machines: [deviceForFolder(targetId, snapshot, t)], t, close: flow.closeAdd }));
     }
     function installDeviceWorkspacePicker(context, targetId = null) {
+      if (sshOnly && targetId === null) return () => {};
       const slots = ['conversation.hero.workspace.directoryFlow', 'workspace.picker.directoryFlow', 'sidebar.workspaces.directoryFlow'];
       const disposers = slots.map(name => context.slots.inject(name, () => context.slots.register({ name, priority: -1000 },
         props => h(DirectoryFlowDialog, { ...props, targetId }))));
@@ -1578,8 +1593,8 @@ window.__ModuleLoader__.load({
       const workspaces = useWorkspaces(value => value);
       const flow = useDeviceProjects(choice.targetId, workspaces, snapshot);
       const machines = remoteTargetsOf(snapshot).sort((a, b) => a.label.localeCompare(b.label));
-      const deviceName = flow.machine?.label ?? choice.targetId ?? t('remoteDeviceThisMachine');
-      const devices = deviceMenuItems([deviceForFolder(null, snapshot, t), ...machines], t);
+      const deviceName = flow.machine?.label ?? choice.targetId ?? t(sshOnly ? 'remotePickMachine' : 'remoteDeviceThisMachine');
+      const devices = deviceMenuItems(sshOnly ? machines : [deviceForFolder(null, snapshot, t), ...machines], t);
       return h('section', { className: 't3-new-session' }, h('style', null, css),
         h('div', { className: 't3-new-card' },
           h('h1', null, t('newSession')),
@@ -1588,7 +1603,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 't3-new-field' }, h('span', null, t('remoteDeviceChip')),
               h(PickerMenu, {
                 text: deviceName, label: t('remoteDeviceChip'), items: devices, selectedId: deviceMenuId(choice.targetId),
-                icon: h(MachineIcon, { kind: flow.machine?.kind, size: 16 }), disabled: flow.busy || flow.adding,
+                icon: h(MachineIcon, { kind: flow.machine?.kind, size: 16 }), disabled: flow.busy || flow.adding || !devices.length,
                 onSelect: id => { pickDevice(targetForMenuId(id)); flow.clearError(); },
               })),
             h('div', { className: 't3-new-field' }, h('span', null, t('project')),
@@ -1597,7 +1612,8 @@ window.__ModuleLoader__.load({
                 icon: h(IconFolderCloseRegular, { size: 16 }), items: projectMenuItems(flow.projects),
                 disabled: flow.busy || flow.adding || !flow.online || !flow.projects.length, onSelect: id => { void flow.start(id); },
               }))),
-          !flow.online && h('p', { className: 't3-new-hint', role: 'status' }, t('remoteDeviceUnreachable')),
+          sshOnly && choice.targetId === null && h('p', { className: 't3-new-hint', role: 'status' }, Sidebar.context.locale.bind(SSH_SETTINGS_ID)('title')),
+          (!sshOnly || choice.targetId !== null) && !flow.online && h('p', { className: 't3-new-hint', role: 'status' }, t('remoteDeviceUnreachable')),
           flow.online && !flow.projects.length && h('p', { className: 't3-new-hint' }, t(flow.local ? 'localNoProjects' : 'remoteDeviceNoProjects')),
           flow.error && h('p', { className: 't3-new-hint', role: 'alert' }, errorWithDetail(t('remoteDeviceFailed'), flow.error)),
           h('div', { className: 't3-new-actions' },
@@ -2040,7 +2056,7 @@ window.__ModuleLoader__.load({
         return () => clearTimeout(timer);
       }, [sessions, statuses, workspaces, snapshot, remote.snapshot, deviceRuntime]);
       const rootRef = React.useRef(null);
-      const loading = !snapshot && !remote.snapshot && !sessions?.ids?.length;
+      const loading = !remote.snapshot && (sshOnly || !snapshot && !sessions?.ids?.length);
       // Fit below the host navigation so the bottom groups are visible as
       // soon as the sidebar opens. The short layout has one native scroller.
       React.useLayoutEffect(() => {
@@ -2073,6 +2089,7 @@ window.__ModuleLoader__.load({
       const context = Sidebar.context;
       React.useEffect(() => {
         alive.current = true;
+        if (sshOnly) return () => { alive.current = false; };
         let cursor = null;
         let stopped = false;
         let timer;
@@ -2177,7 +2194,7 @@ window.__ModuleLoader__.load({
         groups[group].push({ ...row, state });
       };
       // The main view can keep a new draft open until its first turn.
-      for (const id of sessions?.ids || []) {
+      for (const id of sshOnly ? [] : sessions?.ids || []) {
         const session = sessions.byId?.[id];
         if (!session || session.blank || archived.has(id) || session.origin === 'subagent') continue;
         const title = session.displayTitle || t('untitled');
@@ -2333,7 +2350,7 @@ window.__ModuleLoader__.load({
         connected: 'Connected', connecting: 'Connecting…', disconnected: 'Disconnected', error: 'Connection failed',
         checkingPlugin: 'Checking Session Harbor…',
         pluginSyncNote: 'Connecting installs Session Harbor on the remote device if missing and upgrades older versions to the local version.',
-        pluginSyncFailed: 'Could not install Session Harbor {version} on this host. Remote pinning and settling may be limited. Check pnpm and registry access, then reconnect.',
+        pluginSyncFailed: 'Could not install Session Harbor {version} on this host. Remote pinning and settling may be limited.',
         connect: 'Connect', disconnect: 'Disconnect', cancelConnection: 'Cancel connection', cancel: 'Cancel',
         remove: 'Delete', close: 'Close', removeQuestion: 'Delete {host}?', removeActiveQuestion: 'Disconnect and delete {host}?',
         hostAction: '{action} ({host})', loading: 'Loading SSH connections…', empty: 'No saved SSH hosts.',
@@ -2363,7 +2380,7 @@ window.__ModuleLoader__.load({
         error: '接続に失敗しました',
         checkingPlugin: 'Session Harbor を確認中…',
         pluginSyncNote: '接続時にリモートの Session Harbor を確認し、未インストールまたは旧バージョンの場合はローカルと同じバージョンをインストールします。',
-        pluginSyncFailed: 'このホストに Session Harbor {version} をインストールできませんでした。リモートセッションのピン留めや完了操作が制限される場合があります。pnpm とレジストリへの接続を確認してから再接続してください。',
+        pluginSyncFailed: 'このホストに Session Harbor {version} をインストールできませんでした。リモートセッションのピン留めや完了操作が制限される場合があります。',
         connect: '接続',
         disconnect: '切断',
         cancelConnection: '接続をキャンセル',
@@ -2406,7 +2423,7 @@ window.__ModuleLoader__.load({
         error: 'Error de conexión',
         checkingPlugin: 'Comprobando Session Harbor…',
         pluginSyncNote: 'Al conectar, Session Harbor se instala en el dispositivo remoto si falta y las versiones anteriores se actualizan a la versión local.',
-        pluginSyncFailed: 'No se pudo instalar Session Harbor {version} en este host. Puede que las opciones para fijar o dar por finalizadas sesiones remotas estén limitadas. Comprueba pnpm y el acceso al registro y vuelve a conectar.',
+        pluginSyncFailed: 'No se pudo instalar Session Harbor {version} en este host. Puede que las opciones para fijar o dar por finalizadas sesiones remotas estén limitadas.',
         connect: 'Conectar',
         disconnect: 'Desconectar',
         cancelConnection: 'Cancelar conexión',
@@ -2449,7 +2466,7 @@ window.__ModuleLoader__.load({
         error: 'Échec de la connexion',
         checkingPlugin: 'Vérification de Session Harbor…',
         pluginSyncNote: 'À la connexion, Session Harbor est installé sur l’appareil distant s’il est absent. Les anciennes versions sont mises à jour vers la version locale.',
-        pluginSyncFailed: 'Impossible d’installer Session Harbor {version} sur cet hôte. L’épinglage ou la clôture des sessions distantes peut être limité. Vérifiez pnpm et l’accès au registre, puis reconnectez-vous.',
+        pluginSyncFailed: 'Impossible d’installer Session Harbor {version} sur cet hôte. L’épinglage ou la clôture des sessions distantes peut être limité.',
         connect: 'Connecter',
         disconnect: 'Déconnecter',
         cancelConnection: 'Annuler la connexion',
@@ -2492,7 +2509,7 @@ window.__ModuleLoader__.load({
         error: 'Verbindung fehlgeschlagen',
         checkingPlugin: 'Session Harbor wird geprüft…',
         pluginSyncNote: 'Beim Verbinden wird Session Harbor auf dem entfernten Gerät installiert, falls es fehlt. Ältere Versionen werden auf die lokale Version aktualisiert.',
-        pluginSyncFailed: 'Session Harbor {version} konnte auf diesem Host nicht installiert werden. Anheften und Abschließen entfernter Sitzungen sind möglicherweise eingeschränkt. Prüfe pnpm und den Zugriff auf die Registry und stelle die Verbindung erneut her.',
+        pluginSyncFailed: 'Session Harbor {version} konnte auf diesem Host nicht installiert werden. Anheften und Abschließen entfernter Sitzungen sind möglicherweise eingeschränkt.',
         connect: 'Verbinden',
         disconnect: 'Trennen',
         cancelConnection: 'Verbindungsaufbau abbrechen',
@@ -2535,7 +2552,7 @@ window.__ModuleLoader__.load({
         error: 'Не удалось подключиться',
         checkingPlugin: 'Проверяется Session Harbor…',
         pluginSyncNote: 'При подключении Session Harbor устанавливается на удалённое устройство, если плагина там нет. Старые версии обновляются до локальной версии.',
-        pluginSyncFailed: 'Не удалось установить Session Harbor {version} на этом устройстве. Закрепление и завершение удалённых сессий могут быть ограничены. Проверьте pnpm и доступ к реестру, затем подключитесь снова.',
+        pluginSyncFailed: 'Не удалось установить Session Harbor {version} на этом устройстве. Закрепление и завершение удалённых сессий могут быть ограничены.',
         connect: 'Подключиться',
         disconnect: 'Отключиться',
         cancelConnection: 'Отменить подключение',
@@ -2578,7 +2595,7 @@ window.__ModuleLoader__.load({
         error: 'Falha na conexão',
         checkingPlugin: 'Verificando o Session Harbor…',
         pluginSyncNote: 'Ao conectar, o Session Harbor é instalado no dispositivo remoto se estiver ausente. Versões antigas são atualizadas para a versão local.',
-        pluginSyncFailed: 'Não foi possível instalar o Session Harbor {version} neste host. Fixar e concluir sessões remotas pode ficar limitado. Verifique o pnpm e o acesso ao registro e tente se conectar novamente.',
+        pluginSyncFailed: 'Não foi possível instalar o Session Harbor {version} neste host. Fixar e concluir sessões remotas pode ficar limitado.',
         connect: 'Conectar',
         disconnect: 'Desconectar',
         cancelConnection: 'Cancelar conexão',
@@ -2608,7 +2625,7 @@ window.__ModuleLoader__.load({
         connected: '已连接', connecting: '连接中…', disconnected: '未连接', error: '连接失败',
         checkingPlugin: '正在检查 Session Harbor…',
         pluginSyncNote: '连接时会为远端安装缺失的 Session Harbor，或将旧版升级到本机版本。',
-        pluginSyncFailed: '无法在此设备上安装 Session Harbor {version}。远端会话的置顶和完成操作可能受限。请检查远端的 pnpm 和 npm 源，再重新连接。',
+        pluginSyncFailed: '无法在此设备上安装 Session Harbor {version}。远端会话的置顶和完成操作可能受限。',
         connect: '连接', disconnect: '断开连接', cancelConnection: '取消连接', cancel: '取消',
         remove: '删除', close: '关闭', removeQuestion: '删除 {host}？', removeActiveQuestion: '断开连接并删除 {host}？',
         hostAction: '{action}（{host}）', loading: '正在加载 SSH 连接…', empty: '暂无已保存的 SSH 主机。',
@@ -2828,7 +2845,8 @@ window.__ModuleLoader__.load({
           const status = connection?.status || 'disconnected';
           const statusLabel = connection?.phase === 'syncing-plugin' ? t('checkingPlugin') : t(status);
           const pluginWarning = connection?.pluginSyncFailedVersion
-            ? t('pluginSyncFailed', { version: connection.pluginSyncFailedVersion }) : '';
+            ? errorWithDetail(t('pluginSyncFailed', { version: connection.pluginSyncFailedVersion }), connection.pluginSyncErrorCode)
+            : '';
           const live = sshLive(connection);
           const action = live ? 'disconnect' : 'connect';
           const label = t(status === 'connecting' ? 'cancelConnection' : action);
@@ -3044,9 +3062,12 @@ window.__ModuleLoader__.load({
             const dispose = ctx.slots.inject('sidebar.workspaces', () => ctx.slots.register({ name: 'sidebar.workspaces', priority: -1000, locale: NS }, Sidebar));
             const restore = wrapWorkspaceMethod(ctx.uiWorkspace, 'startSession', original => function(workspaceId, options) {
               if (workspaceId === undefined && options === undefined && startLastNewSession()) return;
+              if (sshOnly) return chooseDeviceProject(deviceChoice.targetId);
               return original.call(this, workspaceId, options);
             });
-            return () => { restore(); dispose?.(); };
+            const restoreOpen = sshOnly ? wrapWorkspaceMethod(ctx.uiWorkspace, 'openSession', () => () => chooseDeviceProject()) : () => {};
+            const restoreWorkspace = sshOnly ? wrapWorkspaceMethod(ctx.uiWorkspace, 'openWorkspace', () => async () => chooseDeviceProject()) : () => {};
+            return () => { restoreWorkspace(); restoreOpen(); restore(); dispose?.(); };
           };
           const toggle = () => {
             enabled = !enabled;
@@ -3060,7 +3081,7 @@ window.__ModuleLoader__.load({
             return h(React.Fragment, null, h('style', null, css), h('button', { type: 'button', className: 't3-btn t3-footer', 'data-wide': wide, onClick: toggle, title: label, 'aria-label': label }, h(SwitchSidebarIcon), wide && h('span', { className: 't3-footer-label' }, active ? t('nativeShort') : label)));
           }
           disposeSidebar = install();
-          const disposeFooter = ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({ name: 'sidebar.footer.action', id: 't3-session-sidebar-toggle-v8', order: 1000, locale: NS }, Footer));
+          const disposeFooter = sshOnly ? undefined : ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({ name: 'sidebar.footer.action', id: 't3-session-sidebar-toggle-v8', order: 1000, locale: NS }, Footer));
           return () => { disposeSidebar?.(); disposeFooter?.(); listeners.clear(); };
         }, 'session-harbor: slots');
       }
