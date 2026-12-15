@@ -1395,29 +1395,34 @@ function createDeferredNavigation({ context, activate, onChooseDevice, startLast
   service.whenAccess = function(workspaceId, action, callback) {
     return this.ctx.remoteAccess.whenResourceAccess('workspace', workspaceId, action, callback);
   };
+  function beginActivation() {
+    if (!activation) {
+      activation = Promise.resolve().then(activate).then(result => {
+        const value = result?.service;
+        if (!value || value === service || typeof value.openSession !== 'function') throw new Error('Native device navigation did not activate');
+        actual = value;
+        showWorkspaces = result.showWorkspaces;
+        if ((startLastNewSession || onChooseDevice) && typeof actual.startSession === 'function') {
+          const nativeStart = actual.startSession;
+          actual.startSession = function(workspaceId, options) {
+            if (workspaceId === undefined && options === undefined) {
+              if (startLastNewSession?.()) return;
+              if (onChooseDevice) return onChooseDevice();
+            }
+            return nativeStart.call(this, workspaceId, options);
+          };
+        }
+      }).catch(error => { activation = null; throw error; });
+    }
+    return activation;
+  }
   return {
     service,
+    /** Start paying the native navigation plugin activation before a click. */
+    warm() { return beginActivation(); },
     async open(sessionId, isCurrent = () => true) {
       if (typeof sessionId !== 'string' || !sessionId) throw new Error('A device session is required to start navigation');
-      if (!activation) {
-        activation = Promise.resolve().then(activate).then(result => {
-          const value = result?.service;
-          if (!value || value === service || typeof value.openSession !== 'function') throw new Error('Native device navigation did not activate');
-          actual = value;
-          showWorkspaces = result.showWorkspaces;
-          if ((startLastNewSession || onChooseDevice) && typeof actual.startSession === 'function') {
-            const nativeStart = actual.startSession;
-            actual.startSession = function(workspaceId, options) {
-              if (workspaceId === undefined && options === undefined) {
-                if (startLastNewSession?.()) return;
-                if (onChooseDevice) return onChooseDevice();
-              }
-              return nativeStart.call(this, workspaceId, options);
-            };
-          }
-        }).catch(error => { activation = null; throw error; });
-      }
-      await activation;
+      await beginActivation();
       if (!isCurrent()) return;
       await actual.openSession(sessionId);
       showWorkspaces();
@@ -1470,6 +1475,22 @@ function waitForSource(source, predicate, signal, timeoutMs = 15000) {
     timer = setTimeout(() => finish(new Error('The device did not finish connecting in time')), timeoutMs);
     check();
   });
+}
+
+/** Import the immediately tier in concurrent passes so one slow module does not
+ * serialize the rest; a pass that does not shrink the pending set is a failure. */
+async function importImmediateTier(ids, importModule, message = 'device immediately-tier modules could not initialize') {
+  let pending = [...ids];
+  let lastError = null;
+  while (pending.length) {
+    const failed = [];
+    await Promise.all(pending.map(async id => {
+      try { await importModule(id); }
+      catch (error) { lastError = error; failed.push(id); }
+    }));
+    if (failed.length === pending.length) throw lastError ?? new Error(message);
+    pending = failed;
+  }
 }
 
 /** Keeps the local application resident while native Client trees address devices. */
@@ -1715,18 +1736,17 @@ function createDeviceRuntimePool({
       // DSH 0.3 marks its module-table seed packages (ui-slots, ui-primitives, ...)
       // as immediately:true. They must be materialized before the renderer bundle
       // asks for them synchronously; dependency edges alone do not list the static
-      // module table entries. Retry passes resolve the order among the tier.
-      let pendingImmediate = roster.filter(row => row.immediately && row.id !== renderer.id).map(row => row.id);
-      let lastImmediateError = null;
-      while (pendingImmediate.length) {
-        let progressed = false;
-        const nextPending = [];
-        for (const id of pendingImmediate) {
-          try { await realm.import(id); progressed = true; }
-          catch (error) { lastImmediateError = error; nextPending.push(id); }
-        }
-        pendingImmediate = nextPending;
-        if (!progressed) throw lastImmediateError ?? new Error('device immediately-tier modules could not initialize');
+      // module table entries. Concurrent passes resolve the order among the tier.
+      await importImmediateTier(
+        roster.filter(row => row.immediately && row.id !== renderer.id).map(row => row.id),
+        id => realm.import(id),
+      );
+      // Start fetching the rest of the device Client scripts while the renderer
+      // imports; their loader creates below then find the factories registered.
+      const navigationRow = roster.find(row => row.id === OFFICIAL + 'dsh-client-ui-workspace');
+      for (const row of roster) {
+        if (row === renderer || row === navigationRow) continue;
+        void realm.modules.prefetch(row.id).catch(() => {});
       }
       await device.loader.create({ name: renderer.id, config: syncedConfigOf(renderer.config) });
       if (!device.get('slots')) throw new Error('The device renderer could not initialize');
@@ -1743,7 +1763,6 @@ function createDeviceRuntimePool({
       }
       installEmbeddedRoot(instance);
       if (installWorkspacePicker) instance.subscriptions.push(installWorkspacePicker(device, descriptor.targetId));
-      const navigationRow = roster.find(row => row.id === OFFICIAL + 'dsh-client-ui-workspace');
       if (!navigationRow) throw new Error('The device has no compatible native project navigation');
       instance.navigation = createDeferredNavigation({
         context: device, Service: nativePlatform.Service,
@@ -1859,6 +1878,9 @@ function createDeviceRuntimePool({
       instance.subscriptions.push(device.uiSession.adapter.current.subscribe(instance.syncSelection));
       instance.subscriptions.push(connection.state.subscribe(() => { update({}); }));
       onStatusChange(descriptor.targetId, instance.status);
+      // Pay the native workspace plugin activation during warmup instead of
+      // charging it to the first open.
+      void instance.navigation?.warm?.().catch(() => {});
       return instance;
     } catch (error) {
       await disposeInstance(instance);

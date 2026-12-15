@@ -262,7 +262,7 @@ export class TargetSupervisor {
       snapshot: null, snapshotCursor: null, retiredEpochs: new Set(), snapshotRequest: 0, snapshotOrder: 0,
       pluginContract: null, pluginError: null, self: null, release: null, kind: null, lastSyncAt: null,
       listRequest: 0, creations: new Map(), pendingCreations: new Map(),
-      renamedTitles: new Map(), pendingArchives: new Set(),
+      renamedTitles: new Map(), pendingArchives: new Set(), titleRun: null,
     };
     this.#tasks.set(targetId, task);
     this.#connections.set(targetId, state.id);
@@ -423,7 +423,7 @@ export class TargetSupervisor {
       if (task.snapshot) task.pluginError = error;
       this.#logger('warn', `remote ${targetId} placement snapshot failed: ${String(error?.message ?? error)}`);
     }
-    await this.#titles(task);
+    this.#refreshTitles(task);
     task.kind = await this.#kind(task);
     this.#assertCurrent(task);
   }
@@ -538,6 +538,18 @@ export class TargetSupervisor {
       }
     });
     await Promise.all(workers);
+  }
+
+  /** Title lookup decorates already-visible rows; it must not hold the mirror
+   * at 'connecting' during startup or block a sync from publishing. */
+  #refreshTitles(task) {
+    if (task.titleRun) return;
+    const run = this.#titles(task)
+      .catch(error => {
+        if (this.#current(task)) this.#logger('warn', `remote ${task.targetId} title lookup failed: ${String(error?.message ?? error)}`);
+      })
+      .finally(() => { if (task.titleRun === run) task.titleRun = null; });
+    task.titleRun = run;
   }
 
   async #kind(task) {

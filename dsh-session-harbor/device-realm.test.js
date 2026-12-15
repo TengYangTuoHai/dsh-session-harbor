@@ -87,6 +87,24 @@ test('trusted graph loads through the broker and retains platform singletons', a
   }
 });
 
+test('prefetch loads a device module script without materializing its factory', async t => {
+  let factories = 0;
+  const { realm, loads } = fixture({
+    desc: descriptor('device-a', [row(A), row(B)]),
+    scripts: {
+      [`${A}/client.js`]: () => { factories += 1; return { a: true }; },
+      [`${B}/client.js`]: () => { factories += 1; return { b: true }; },
+    },
+  });
+  t.after(() => realm.dispose());
+  await realm.modules.prefetch(A);
+  assert.equal(loads.length, 1);
+  assert.equal(factories, 0);
+  await realm.import(A);
+  assert.equal(loads.length, 1, 'the prefetched script is reused');
+  assert.equal(factories, 1);
+});
+
 test('same session ids on two devices get private factories, globals and persisted storage', async t => {
   const pageGlobal = { localStorage: backingStorage(), sessionStorage: backingStorage(), __DSH_TEST__: { value: 'local' }, __DSH_UNLISTED__: { local: true } };
   pageGlobal.localStorage.setItem('dsh.sessions.current', 'local-session');

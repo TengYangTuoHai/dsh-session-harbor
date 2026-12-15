@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDeferredNavigation, createDeviceLocaleForm, createDeviceRuntimePool, createRuntimeLayout, nativeRosterOf } from './remote-runtime.js';
+import { createDeferredNavigation, createDeviceLocaleForm, createDeviceRuntimePool, createRuntimeLayout, importImmediateTier, nativeRosterOf } from './remote-runtime.js';
 
 test('the embedded locale starts with the workbench language and tracks its changes', async () => {
   let current = { active: 'ja', revision: 1 };
@@ -37,6 +37,27 @@ function deferred() {
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
+
+test('the immediately tier imports in concurrent passes and retries a dependency in a later pass', async () => {
+  const loaded = new Set();
+  let active = 0;
+  let max = 0;
+  const importModule = async id => {
+    active += 1;
+    max = Math.max(max, active);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    active -= 1;
+    if (id === 'slots' && !loaded.has('primitives')) throw new Error('not ready');
+    loaded.add(id);
+  };
+  await importImmediateTier(['slots', 'primitives', 'react'], importModule);
+  assert.deepEqual([...loaded].sort(), ['primitives', 'react', 'slots']);
+  assert.ok(max > 1, 'a pass does not wait for the previous module');
+});
+
+test('the immediately tier fails when a pass makes no progress', async () => {
+  await assert.rejects(importImmediateTier(['shared'], async () => { throw new Error('missing seed'); }), /missing seed/);
+});
 
 function descriptor(targetId, generation = 1) {
   return { targetId, connectionId: `conn-${generation}`, runtimeKey: `${targetId}-${generation}`, baseUrl: `/t3-remote/ssh/conn-${generation}/`, graph: { entries: [] } };
@@ -372,6 +393,19 @@ test('startup waits for an explicit current selection before revealing the works
     ['choose'], ['remembered'], ['create', 'explicit-project', undefined],
     ['create', undefined, { agentPreset: 'cordis', clearPreviousDraft: false }],
   ]);
+});
+
+test('warm starts navigation activation once without opening a session', async () => {
+  const calls = [];
+  const navigation = createDeferredNavigation({
+    context: {},
+    activate() { calls.push('activate'); return { service: { openSession(id) { calls.push('open:' + id); } }, showWorkspaces() { calls.push('show'); } }; },
+  });
+  await navigation.warm();
+  await navigation.warm();
+  assert.deepEqual(calls, ['activate']);
+  await navigation.open('s-1');
+  assert.deepEqual(calls, ['activate', 'open:s-1', 'show']);
 });
 
 test('explicit connection identity rejects mismatched descriptors before composition', async () => {

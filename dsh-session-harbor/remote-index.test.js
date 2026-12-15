@@ -68,6 +68,26 @@ test('session sync drops rows the machine no longer reports', () => {
   assert.deepEqual(storage.sessions.entries().map(([key]) => key), ['target-1/s-2']);
 });
 
+test('an unchanged session or workspace sync submits no new durable writes', () => {
+  const storage = memoryStorage();
+  const writes = { workspaces: 0, sessions: 0 };
+  for (const name of ['workspaces', 'sessions']) {
+    const put = storage[name].put;
+    storage[name].put = (key, value) => { writes[name] += 1; return put(key, value); };
+  }
+  const index = createRemoteIndex({ storage });
+  const workspace = { workspaceId: 'w-1', path: '/srv/app', title: 'app', sessionIds: ['s-1'], pinnedSessionIds: [], archivedSessionIds: [] };
+  index.syncSessions('target-1', [session('s-1'), session('s-2')]);
+  index.syncWorkspaces('target-1', [workspace]);
+  assert.deepEqual(writes, { workspaces: 1, sessions: 2 });
+  index.syncSessions('target-1', [session('s-1'), session('s-2')]);
+  index.syncWorkspaces('target-1', [workspace]);
+  assert.deepEqual(writes, { workspaces: 1, sessions: 2 }, 'identical rows stay put');
+  index.syncSessions('target-1', [session('s-1'), session('s-2', { updatedAt: 200 })]);
+  index.syncWorkspaces('target-1', [{ ...workspace, title: 'renamed' }]);
+  assert.deepEqual(writes, { workspaces: 2, sessions: 3 }, 'real changes still land');
+});
+
 test('workspace flags land on the session rows', () => {
   const storage = memoryStorage();
   const index = createRemoteIndex({ storage });

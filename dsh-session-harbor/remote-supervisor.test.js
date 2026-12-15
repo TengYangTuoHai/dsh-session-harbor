@@ -212,6 +212,25 @@ test('titles are only fetched for rows still showing a fallback', async t => {
   assert.equal(index.snapshot().sessions[sessionRef('target-1', 's-2')].displayTitle, 'Also named');
 });
 
+test('a still-pending title lookup does not hold the mirror back from ready', async t => {
+  const pending = deferred();
+  const asked = deferred();
+  const h = controlledMirror({
+    sessions: [{ ...ordinary, projections: { values: {} } }],
+    onProjections: () => { asked.resolve(); return pending.promise; },
+  });
+  t.after(() => h.supervisor.stop());
+  await h.until(() => h.index.getTarget('target-1')?.status === 'ready');
+  await asked.promise;
+  assert.equal(h.index.snapshot().sessions['target-1/s-1'].displayTitle, 's-1');
+  const before = h.readyCount();
+  await h.supervisor.createWorkspace('target-1', '/srv/other');
+  await h.until(() => h.readyCount() > before);
+  assert.equal(h.clients[0].calls.filter(([name]) => name === 'session/projections').length, 1, 'one title pass at a time');
+  pending.resolve({ values: { title: 'Arrived' } });
+  await h.until(() => h.index.snapshot().sessions['target-1/s-1']?.displayTitle === 'Arrived');
+});
+
 test('writes to one machine run one at a time', async t => {
   const { supervisor } = await harness({}, { connections: [] });
   const order = [];

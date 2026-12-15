@@ -4,6 +4,7 @@
  * The rows are a cache: the machine that owns a session stays the source of truth
  * (D1), so a dropped connection keeps its rows visible but marked, never deleted.
  */
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 
 export const REMOTE_INDEX_DOMAIN = 'local_t3_remote_index';
@@ -72,7 +73,7 @@ export function createRemoteIndex({ storage, onWriteError = () => {} }) {
   const pendingWrites = new Set();
   const writeErrors = [];
   let flushing = null;
-  const table = source => {
+  const table = (source, dedupe = false) => {
     // Native tables publish changes only after durability. Merge against the
     // latest submitted row so consecutive independent patches cannot undo one
     // another while the previous write is still queued.
@@ -81,6 +82,11 @@ export function createRemoteIndex({ storage, onWriteError = () => {} }) {
       get: key => rows.get(key),
       entries: () => rows.entries(),
       put(key, value) {
+        // A whole sync submits every row it saw. A row equal to the latest
+        // submitted one is already in the mirror, and writing it again costs a
+        // whole-unit durability pass (hundreds of rows per heartbeat) that
+        // delays every unrelated write, such as a settle, behind the queue.
+        if (dedupe && rows.has(key) && isDeepStrictEqual(rows.get(key), value)) return;
         const result = source.put(key, value);
         rows.set(key, value);
         return observe(result);
@@ -113,7 +119,7 @@ export function createRemoteIndex({ storage, onWriteError = () => {} }) {
     void task.then(clear, clear);
     return task;
   }
-  const targets = table(storage.targets), workspaces = table(storage.workspaces), sessions = table(storage.sessions);
+  const targets = table(storage.targets), workspaces = table(storage.workspaces, true), sessions = table(storage.sessions, true);
 
   function putTarget(state) {
     const value = targetStateSchema.parse(state);

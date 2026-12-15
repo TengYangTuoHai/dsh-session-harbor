@@ -1073,6 +1073,13 @@ window.__ModuleLoader__.load({
       const status = currentMachine(targetId)?.status;
       return !!currentConnection(targetId) && status !== 'down' && status !== 'connecting';
     }
+    // A warm runtime only needs a live connection, not a finished first sync.
+    // Starting it while the mirror still says 'connecting' lets the one-time
+    // device Client build overlap the startup sync; the click then joins it.
+    function canWarmDevice(targetId) {
+      const status = currentMachine(targetId)?.status;
+      return !!currentConnection(targetId) && status !== 'down';
+    }
     function canManageDevice(targetId) {
       const status = currentMachine(targetId)?.status;
       return !!currentConnection(targetId) && (status === 'ready' || status === 'incompatible');
@@ -1303,14 +1310,14 @@ window.__ModuleLoader__.load({
         }
         for (const [targetId, connectionId] of Object.entries(connections)) {
           const previous = warmed.get(targetId);
-          if (!canOpenDevice(targetId) || (previous?.connectionId === connectionId && previous.retryAt > Date.now())) continue;
+          if (!canWarmDevice(targetId) || (previous?.connectionId === connectionId && previous.retryAt > Date.now())) continue;
           const attempt = { connectionId, retryAt: Infinity };
           warmed.set(targetId, attempt);
           // Keep a Client ready for this SSH connection without selecting or
           // creating a conversation. A click joins the same in-flight startup.
           void devicePool().then(next => {
             if (runtimeClosed || warmed.get(targetId) !== attempt) return;
-            if (currentConnection(targetId) !== connectionId || !canOpenDevice(targetId)) {
+            if (currentConnection(targetId) !== connectionId || !canWarmDevice(targetId)) {
               warmed.delete(targetId);
               return;
             }
