@@ -491,6 +491,38 @@ test('external dispatcher mode skips private window/native keyboard input but pr
   assert.deepEqual(windowRemoved, ['paste']);
 });
 
+test('a document-targeted keyboard event is owned through the focused element, not a foreign target', async t => {
+  const callbacks = new Map();
+  const root = Object.freeze({ identity: 'root' });
+  const body = Object.freeze({ identity: 'body' });
+  const documentElement = Object.freeze({ identity: 'html' });
+  const doc = {
+    activeElement: root, body, documentElement,
+    addEventListener(type, listener) { callbacks.set(type, listener); },
+    removeEventListener(type, listener) { if (callbacks.get(type) === listener) callbacks.delete(type); },
+  };
+  const { realm } = fixture({ pageGlobal: { document: doc }, externalKeyboard: true });
+  t.after(() => realm.dispose());
+  realm.active = true;
+  realm.rootElement = root;
+  let received = 0;
+  realm.document.addEventListener('keydown', () => { received += 1; });
+  const dispatch = callbacks.get('keydown');
+  dispatch({ target: body });
+  assert.equal(received, 1, 'document/body targets fall back to the realm\'s focused element');
+  dispatch({ target: documentElement });
+  assert.equal(received, 2);
+  doc.activeElement = Object.freeze({ identity: 'outside' });
+  dispatch({ target: body });
+  assert.equal(received, 2, 'a focused element outside the realm is not owned');
+  doc.activeElement = root;
+  dispatch({ target: Object.freeze({ identity: 'foreign-element' }) });
+  assert.equal(received, 2, 'a concrete foreign element target stays filtered');
+  realm.active = false;
+  dispatch({ target: body });
+  assert.equal(received, 2);
+});
+
 test('device locale, theme, root lookup, and window closing leave workbench presentation owned by the shell', async t => {
   const inserted = [];
   const makeElement = tagName => ({

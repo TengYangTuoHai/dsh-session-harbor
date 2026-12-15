@@ -368,7 +368,19 @@ export function createDeviceRealm({ descriptor, platformImport, loadScript, page
   };
   const contains = target => realm.active && [realm.rootElement, ...portalRoots].some(root =>
     root && (target === root || (typeof target?.nodeType === 'number' && root.contains?.(target))));
-  const inside = event => [event.target, ...event.composedPath?.() ?? []].some(contains);
+  // A document-level listener can receive a keyboard event whose element target
+  // is not in the composed path: the focused textarea (xterm's helper textarea)
+  // has already lost it, or the browser targeted document/body. The workbench's
+  // own keyboard adapter falls back to document.activeElement in that case.
+  // Do the same, but only for document/body targets so a stray event that names
+  // another realm's element cannot sneak in through this realm's activeElement.
+  const focusingDocument = event => {
+    const target = event.target;
+    const document = pageGlobal.document;
+    return target === document || target === document?.documentElement || target === document?.body;
+  };
+  const inside = event => [event.target, ...event.composedPath?.() ?? []].some(contains)
+    || (focusingDocument(event) && contains(pageGlobal.document?.activeElement));
   const wrapEvents = target => {
     const registrations = [];
     return {
