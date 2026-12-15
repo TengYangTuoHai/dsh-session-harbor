@@ -39,6 +39,16 @@ export function nativeRosterOf(graph) {
     && !OUTER_PACKAGES.has(row.id.slice(OFFICIAL.length)));
 }
 
+/** Browser view of a plugin's Host-synced Config: a Client apply(ctx, config) receives
+ * every top-level volatile field as a SyncedConfigRef with get/getSnapshot/subscribe. */
+function syncedConfigOf(values) {
+  const config = {};
+  for (const [field, value] of Object.entries(values ?? {})) {
+    config[field] = { get: () => value, getSnapshot: () => value, subscribe: () => () => {} };
+  }
+  return config;
+}
+
 // Feed the official locale runtime the workbench's resolved display language.
 // Its own dictionaries remain scoped to the device Client.
 export function createDeviceLocaleForm(locale) {
@@ -345,6 +355,27 @@ export function createDeviceRuntimePool({
     });
   }
 
+  function deviceDocumentPortal({ children, onKeyDown, onKeyDownCapture }) {
+    React.useLayoutEffect(() => {
+      if (!onKeyDownCapture) return undefined;
+      const listen = event => onKeyDownCapture(event);
+      pageGlobal.document.addEventListener('keydown', listen, true);
+      return () => pageGlobal.document.removeEventListener('keydown', listen, true);
+    }, [onKeyDownCapture]);
+    React.useLayoutEffect(() => {
+      if (!onKeyDown) return undefined;
+      const listen = event => onKeyDown(event);
+      pageGlobal.document.addEventListener('keydown', listen, false);
+      return () => pageGlobal.document.removeEventListener('keydown', listen, false);
+    }, [onKeyDown]);
+    return React.createElement(React.Fragment, null, children);
+  }
+  function useDocumentPortal() { return deviceDocumentPortal; }
+  function useDocumentViewport() {
+    const root = pageGlobal.document.documentElement;
+    return { width: root.clientWidth, height: root.clientHeight };
+  }
+
   function installEmbeddedRoot(instance) {
     const device = instance.ctx;
     const layout = createRuntimeLayout({
@@ -354,7 +385,10 @@ export function createDeviceRuntimePool({
     });
     instance.layout = layout;
     device.provide('layout', layout);
-    device.slots.provideRoot({ hooks: { panelInfo: layout.panelInfo, t3DeviceGeometry: layout.geometry } });
+    device.slots.provideRoot({
+      hooks: { panelInfo: layout.panelInfo, t3DeviceGeometry: layout.geometry },
+      props: { useDocumentPortal, useDocumentViewport },
+    });
 
     const overlaySlot = 'shell.overlay';
     const subscribeOverlays = listener => device.slots.subscribe(overlaySlot, listener);
@@ -439,6 +473,7 @@ export function createDeviceRuntimePool({
       await device.plugin(Loader, { baseUrl: descriptor.baseUrl });
       device.loader.internal = realm.modules;
       device.provide('modules', realm.modules);
+      device.provide('config', { resolveConfigByPackage: id => syncedConfigOf(descriptor.graph.entries.find(row => row.id === id)?.config) });
       const connection = createDeviceConnection({
         baseUrl: descriptor.baseUrl, baseConnection: context.connection,
         fetch: pageFetch, signal: abort.signal,
@@ -448,7 +483,23 @@ export function createDeviceRuntimePool({
       const roster = nativeRosterOf(descriptor.graph);
       const renderer = roster.find(row => row.id === OFFICIAL + 'dsh-client-ui-renderer');
       if (!renderer) throw new Error('The device has no compatible native conversation renderer');
-      await device.loader.create({ name: renderer.id });
+      // DSH 0.3 marks its module-table seed packages (ui-slots, ui-primitives, ...)
+      // as immediately:true. They must be materialized before the renderer bundle
+      // asks for them synchronously; dependency edges alone do not list the static
+      // module table entries. Retry passes resolve the order among the tier.
+      let pendingImmediate = roster.filter(row => row.immediately && row.id !== renderer.id).map(row => row.id);
+      let lastImmediateError = null;
+      while (pendingImmediate.length) {
+        let progressed = false;
+        const nextPending = [];
+        for (const id of pendingImmediate) {
+          try { await realm.import(id); progressed = true; }
+          catch (error) { lastImmediateError = error; nextPending.push(id); }
+        }
+        pendingImmediate = nextPending;
+        if (!progressed) throw lastImmediateError ?? new Error('device immediately-tier modules could not initialize');
+      }
+      await device.loader.create({ name: renderer.id, config: syncedConfigOf(renderer.config) });
       if (!device.get('slots')) throw new Error('The device renderer could not initialize');
       if (typeof device.slots.onEntryError === 'function') {
         instance.subscriptions.push(device.slots.onEntryError((key, registration, error) => {
@@ -493,14 +544,17 @@ export function createDeviceRuntimePool({
             name: 't3-device-workspace',
             async apply(ctx) {
               ctx.provide('workspaces', workspaceFacade);
-              await ctx.plugin(plugin);
+              await ctx.plugin(plugin, syncedConfigOf(navigationRow.config));
             },
           });
           try {
             await fiber;
             abort.signal.throwIfAborted();
             const service = navigationContext.get('uiWorkspace');
-            if (!service) throw new Error('Native device workspace services did not activate');
+            if (!service) {
+              const missing = (plugin.inject ?? []).filter(name => !navigationContext.get(name));
+              throw new Error('Native device workspace services did not activate' + (missing.length ? ': missing ' + missing.join(', ') : ''));
+            }
             if (observeWorkspaceStarts) instance.subscriptions.push(observeWorkspaceStarts(service, descriptor.targetId));
             return { service, showWorkspaces() {
               if (ready) return;
@@ -514,7 +568,7 @@ export function createDeviceRuntimePool({
         },
       });
       await Promise.all(roster.filter(row => row !== renderer && row !== navigationRow).map(async row => {
-        if (row.id !== LOCALE_PACKAGE) return device.loader.create({ name: row.id });
+        if (row.id !== LOCALE_PACKAGE) return device.loader.create({ name: row.id, config: syncedConfigOf(row.config) });
         const plugin = device.loader.unwrapExports(await realm.import(row.id));
         abort.signal.throwIfAborted();
         const localeContext = device.isolate('configForms');

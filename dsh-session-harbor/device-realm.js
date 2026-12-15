@@ -243,7 +243,10 @@ export function createDeviceRealm({ descriptor, platformImport, loadScript, page
     if (registration.chunk !== undefined && !CHUNK.test(registration.chunk)) throw new Error('invalid device package-local chunk');
     const key = registration.chunk === undefined ? owner : `${owner}/${registration.chunk}`;
     if (factories.has(key) || cache.has(key)) throw new Error(`duplicate device factory registration: ${key}`);
-    factories.set(key, { factory: registration.factory, owner, epoch: epochs.get(owner) ?? 0 });
+    factories.set(key, {
+      factory: registration.factory, owner, epoch: epochs.get(owner) ?? 0,
+      deps: Array.isArray(registration.deps) ? registration.deps.filter(dep => typeof dep === 'string') : [],
+    });
   };
   const arriveFile = async (owner, file = 'client.js') => {
     assertLive();
@@ -266,6 +269,17 @@ export function createDeviceRealm({ descriptor, platformImport, loadScript, page
       arrivals.set(key, pending);
     }
     await arrivals.get(key);
+    // DSH 0.3 client bundles declare their package-local chunks through
+    // registration.deps; load those files before the factory materializes so
+    // its synchronous require('./client.*.js') calls find their factories.
+    for (const dep of factories.get(key)?.deps ?? []) {
+      if (!dep.startsWith('./')) continue;
+      const depFile = dep.slice(2);
+      if (!CHUNK.test(depFile)) continue;
+      const depKey = moduleKey(owner, depFile);
+      if (cache.has(depKey) || factories.has(depKey)) continue;
+      await arriveFile(owner, depFile);
+    }
   };
   const arriveGraph = async (id, open = [], visited = new Set()) => {
     assertLive();
@@ -307,7 +321,13 @@ export function createDeviceRealm({ descriptor, platformImport, loadScript, page
     const edges = new Set();
     const require = specifier => {
       assertLive();
-      if (typeof specifier !== 'string' || specifier.startsWith('.')) throw new Error('device synchronous relative chunks are unsupported');
+      if (typeof specifier !== 'string') throw new Error('device require specifier must be a string');
+      if (specifier.startsWith('./')) {
+        const file = specifier.slice(2);
+        if (!CHUNK.test(file)) throw new Error('invalid relative device chunk request');
+        edges.add(specifier);
+        return materialize(moduleKey(owner, file), owner);
+      }
       edges.add(specifier);
       const target = stripClient(specifier);
       if (rows.has(target)) return materialize(target);

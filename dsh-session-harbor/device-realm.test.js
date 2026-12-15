@@ -194,6 +194,22 @@ test('package chunks share one load, keep package ownership and retry after tran
   await assert.rejects(exports.invalid(), /platform seed|invalid/);
 });
 
+test('a registration deps list preloads synchronous relative chunks before materialization', async t => {
+  const { realm, loads } = fixture({
+    loadScript: (_, options, realm) => {
+      if (options.file === 'client.js') {
+        realm.window.__ModuleLoader__.load({
+          id: A, deps: ['./client.part.js'],
+          factory: require => ({ part: require('./client.part.js').value }),
+        });
+      } else realm.window.__ModuleLoader__.load({ id: A, chunk: options.file, factory: () => ({ value: 7 }) });
+    },
+  });
+  t.after(() => realm.dispose());
+  assert.deepEqual(await realm.import(A), { part: 7 });
+  assert.deepEqual(loads.map(([, options]) => options.file), ['client.js', 'client.part.js']);
+});
+
 test('missing registration and failed factory require leave no partial exports or stuck guard', async t => {
   let register = false;
   let resolveSeed = false;

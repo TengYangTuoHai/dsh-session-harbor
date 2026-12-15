@@ -77,6 +77,18 @@ test('descriptor uses trusted official graph intersection and removes unavailabl
   assert.equal((await h.broker.resource('target-1', resourceRequest)).status, 200, 'returned descriptors cannot mutate the broker authorization');
 });
 
+test('descriptor carries the remote synced config rather than the local defaults', async () => {
+  const h = harness({
+    localGraph: graph([entry(modulesId), entry(chatId, { config: { maxConcurrentFileUploads: 1 } })]),
+    remoteGraph: graph([entry(modulesId), entry(chatId, { config: { maxConcurrentFileUploads: 5 } })]),
+  });
+  const description = await h.broker.describe('target-1');
+  assert.deepEqual(description.graph.entries.find(row => row.id === chatId).config, { maxConcurrentFileUploads: 5 });
+  await assert.rejects(harness({
+    localGraph: graph([entry(modulesId), entry(chatId, { config: 'invalid' })]),
+  }).broker.describe('target-1'), { code: 't3-native/invalid-graph' });
+});
+
 test('wrapped official source registers only in its lexical device realm', async () => {
   const h = harness({ source: 'window.__ModuleLoader__.load({id:"fixture",factory(){globalThis.selected=localStorage.getItem("draft");sessionStorage.setItem("seen","yes");return globalThis.selected;}});' });
   const descriptor = await h.broker.describe('target-1');

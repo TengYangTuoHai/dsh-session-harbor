@@ -82,7 +82,8 @@ function graphOf(input) {
       throw failure('invalid-graph', 'The DSH Client graph contains an invalid package.');
     }
     seen.add(row.id);
-    return { id: row.id, url: row.url, rev: row.rev, inject: [...(row.inject ?? [])], external: [...(row.external ?? [])], ...(row.immediately === true ? { immediately: true } : {}) };
+    if (row.config !== undefined && !plain(row.config)) throw failure('invalid-graph', 'The DSH Client graph contains an invalid package.');
+    return { id: row.id, url: row.url, rev: row.rev, inject: [...(row.inject ?? [])], external: [...(row.external ?? [])], ...(row.immediately === true ? { immediately: true } : {}), ...(row.config !== undefined ? { config: row.config } : {}) };
   });
   return { rev: input.rev, release: releaseOf(input.release), entries, batches: input.batches };
 }
@@ -98,7 +99,12 @@ function clientPath(row) {
 }
 function selectGraph(trusted, remote) {
   const offered = new Set(remote.entries.map(row => row.id));
-  let entries = trusted.entries.filter(row => OFFICIAL.test(row.id) && offered.has(row.id));
+  const remoteById = new Map(remote.entries.map(row => [row.id, row]));
+  let entries = trusted.entries.filter(row => OFFICIAL.test(row.id) && offered.has(row.id)).map(row => {
+    const { config: localConfig, ...rest } = row;
+    const config = remoteById.get(row.id)?.config ?? localConfig;
+    return config === undefined ? rest : { ...rest, config };
+  });
   for (;;) {
     const selected = new Set(entries.map(row => row.id));
     const next = entries.filter(row => [...row.inject, ...row.external].every(dep =>
