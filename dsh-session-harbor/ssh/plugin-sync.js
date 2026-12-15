@@ -34,11 +34,11 @@ function compareVersions(left, right) {
 
 // This function runs in the remote profile under `dsh plugin … exec`, whose
 // package lock covers the installed-version check, pnpm and bundle reconciliation.
-function syncPlugin(compare, name, wantedVersion) {
-  const { spawnSync } = require('node:child_process');
+async function syncPlugin(compare, name, wantedVersion) {
+  const { spawn } = require('node:child_process');
   const { randomUUID } = require('node:crypto');
-  const { readFileSync, renameSync, rmSync, statSync, writeFileSync } = require('node:fs');
-  const { join } = require('node:path');
+  const { accessSync, constants, readFileSync, renameSync, rmSync, statSync, writeFileSync } = require('node:fs');
+  const { isAbsolute, join } = require('node:path');
   const legacyName = '@local/dsh-t3-session-sidebar';
   const manifestPath = 'package.json';
   const readProfile = () => JSON.parse(readFileSync(manifestPath, 'utf8'));
@@ -57,12 +57,51 @@ function syncPlugin(compare, name, wantedVersion) {
     return pkg.version;
   }
 
-  function pnpm(...args) {
-    const result = spawnSync(process.env.npm_execpath || 'pnpm', [
-      ...args, '--ignore-scripts', '--config.fetch-retries=0', '--config.fetch-timeout=20000',
-    ], { stdio: 'inherit' });
-    if (result.error) throw result.error;
-    return result.status ?? 1;
+  function installedStore() {
+    try {
+      const metadata = readFileSync(join('node_modules', '.modules.yaml'), 'utf8');
+      let store;
+      if (metadata.trimStart().startsWith('{')) store = JSON.parse(metadata).storeDir;
+      else {
+        const value = /^storeDir:[ \t]+(.+)$/m.exec(metadata)?.[1]?.trim();
+        if (value?.startsWith('"')) store = JSON.parse(value);
+        else if (value?.startsWith("'") && value.endsWith("'")) store = value.slice(1, -1).replace(/''/g, "'");
+        else store = value;
+      }
+      if (typeof store !== 'string' || !isAbsolute(store) || !statSync(store).isDirectory()) return;
+      accessSync(store, constants.W_OK | constants.X_OK);
+      return store;
+    } catch { /* the recorded store may no longer be available */ }
+  }
+
+  function runPnpm(args) {
+    const mismatch = 'ERR_PNPM_UNEXPECTED_STORE';
+    return new Promise((resolve, reject) => {
+      const child = spawn(process.env.npm_execpath || 'pnpm', [
+        ...args, '--ignore-scripts', '--config.fetch-retries=0', '--config.fetch-timeout=20000',
+      ], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let unexpectedStore = false;
+      for (const [source, destination] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
+        let tail = '';
+        source.setEncoding('utf8').on('data', text => {
+          const output = tail + text;
+          unexpectedStore ||= output.includes(mismatch);
+          tail = output.slice(1 - mismatch.length);
+          destination.write(text);
+        });
+      }
+      child.once('error', reject);
+      child.once('close', status => resolve({ status: status ?? 1, unexpectedStore }));
+    });
+  }
+
+  async function pnpm(...args) {
+    const result = await runPnpm(args);
+    if (result.status === 0 || !result.unexpectedStore) return result.status;
+    const store = installedStore();
+    if (!store) return result.status;
+    console.warn('Retrying Session Harbor package operation with the pnpm store recorded in the profile.');
+    return (await runPnpm([...args, '--store-dir', store])).status;
   }
 
   const before = readProfile();
@@ -75,7 +114,7 @@ function syncPlugin(compare, name, wantedVersion) {
   if (legacy !== null && compare(legacy, replacement) > 0) return;
 
   if (install) {
-    const status = pnpm('add', `${name}@${wantedVersion}`, '--save-exact');
+    const status = await pnpm('add', `${name}@${wantedVersion}`, '--save-exact');
     if (status !== 0) {
       process.exitCode = status;
       return;
@@ -103,11 +142,14 @@ function syncPlugin(compare, name, wantedVersion) {
 
   if ((migrate || bundles.includes(name)) && Object.hasOwn(before.dependencies ?? {}, legacyName)) {
     try {
-      if (pnpm('remove', legacyName) !== 0) console.warn('Session Harbor is selected. Legacy bundle cleanup will retry on reconnect.');
+      if (await pnpm('remove', legacyName) !== 0) console.warn('Session Harbor is selected. Legacy bundle cleanup will retry on reconnect.');
     } catch (error) {
       console.warn('Session Harbor is selected. Legacy bundle cleanup failed:', error.message);
     }
   }
 }
 
-export const pluginSyncScript = `(${syncPlugin})(${compareVersions}, ...process.argv.slice(1));`;
+export const pluginSyncScript = `(${syncPlugin})(${compareVersions}, ...process.argv.slice(1)).catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});`;

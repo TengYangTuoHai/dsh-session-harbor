@@ -12,6 +12,7 @@ const PLUGIN_SYNC_TIMEOUT_MS = 150000;
 const PLUGIN_SYNC_START = 'session-harbor ssh: checking plugin';
 const PLUGIN_SYNC_READY = 'session-harbor ssh: plugin check complete';
 const PLUGIN_SYNC_FAILED = 'session-harbor ssh: plugin check failed';
+const PLUGIN_SYNC_OUTPUT = 'session-harbor ssh: plugin output ';
 
 export function validateConnectOptions(options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('Connection options must be an object.');
@@ -104,6 +105,7 @@ export class ConnectionManager {
       record.remoteUrl = null;
       delete record.state.error;
       delete record.state.pluginSyncFailedVersion;
+      delete record.state.pluginSyncErrorCode;
       const error = new Error('SSH connection was disconnected.');
       record.controller.abort(error);
       record.readiness.reject(error);
@@ -214,14 +216,21 @@ export class ConnectionManager {
       }
       return true;
     }
-    if (message !== PLUGIN_SYNC_READY && message !== PLUGIN_SYNC_FAILED) return false;
-    if (state.phase === 'syncing-plugin') {
-      if (message === PLUGIN_SYNC_FAILED) {
-        state.pluginSyncFailedVersion = pluginVersion;
-      }
-      this._armTimeout(record);
-      this._phase(record, 'starting');
+    if (state.phase !== 'syncing-plugin') return false;
+    if (message.startsWith(PLUGIN_SYNC_OUTPUT)) {
+      const output = message.slice(PLUGIN_SYNC_OUTPUT.length);
+      record.pluginSyncDiagnostic = pluginSyncDiagnostic(output, record.pluginSyncDiagnostic);
+      this._log(record, `[remote plugin] ${output}`);
+      return true;
     }
+    const exitCode = message.startsWith(`${PLUGIN_SYNC_FAILED} `) ? message.slice(PLUGIN_SYNC_FAILED.length + 1) : '';
+    if (message !== PLUGIN_SYNC_READY && !/^\d{1,3}$/.test(exitCode)) return false;
+    if (exitCode) {
+      state.pluginSyncFailedVersion = pluginVersion;
+      state.pluginSyncErrorCode = record.pluginSyncDiagnostic ?? `exit ${exitCode}`;
+    }
+    this._armTimeout(record);
+    this._phase(record, 'starting');
     return true;
   }
 
@@ -345,6 +354,19 @@ sync_plugin() (
   chmod 700 "$shim/pnpm" || exit
   PATH="$shim:$PATH" ${sync}
 )
+sync_with_diagnostics() (
+  if ! log=$(mktemp "\${TMPDIR:-/tmp}/session-harbor-sync.XXXXXX"); then
+    sync_plugin >&2
+    exit $?
+  fi
+  trap 'rm -f -- "$log"' EXIT
+  status=0
+  sync_plugin >"$log" 2>&1 || status=$?
+  while IFS= read -r line || [ -n "$line" ]; do
+    printf '%s%s\\n' ${quote(PLUGIN_SYNC_OUTPUT)} "$line"
+  done <"$log"
+  exit "$status"
+)
 cleanup() {
   trap - EXIT HUP INT TERM
   if [ -n "$watcher" ]; then kill "$watcher" 2>/dev/null || :; wait "$watcher" 2>/dev/null || :; fi
@@ -365,10 +387,10 @@ ${directory}exec 3<&0
 ( while IFS= read -r line; do :; done <&3; kill -TERM "$$" 2>/dev/null || : ) &
 watcher=$!
 printf '\\n%s\\n' ${quote(PLUGIN_SYNC_START)}
-if sync_plugin </dev/null >&2; then
-  printf '%s\\n' ${quote(PLUGIN_SYNC_READY)}
+if sync_with_diagnostics </dev/null; then
+  printf '\\n%s\\n' ${quote(PLUGIN_SYNC_READY)}
 else
-  printf '%s\\n' ${quote(PLUGIN_SYNC_FAILED)}
+  printf '\\n%s %s\\n' ${quote(PLUGIN_SYNC_FAILED)} "$?"
 fi
 DSH_SESSION_HARBOR_SSH_HOST=1 ${command} </dev/null &
 child=$!
@@ -425,6 +447,20 @@ function redact(value) {
     .replace(new RegExp(`((?:token|authorization|${['pass', 'word'].join('')}|secret|api[_-]?key)\\s*[=:]\\s*)[^\\s&,;]+`, 'gi'), '$1[redacted]')
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
 }
+function pluginSyncDiagnostic(message, previous) {
+  // DSH prints this only for a package that blocked the transaction. Startup
+  // warnings can also mention unrelated, already-installed dependencies.
+  if (message.includes('dsh: to accept the risk, run: ')) {
+    const match = /\ballow-version ((?:@[a-z0-9_.-]{1,214}\/)?[a-z0-9_.-]{1,214}@[0-9][0-9a-z.+-]{0,48}) --dsh-version ([0-9][0-9a-z.+-]{0,48}) --accept-risk\s*$/.exec(message);
+    if (match) return `DSH_INCOMPATIBLE_PLUGIN (${match[1]}, DSH ${match[2]})`;
+  }
+  if (previous?.startsWith('DSH_') || previous?.startsWith('ERR_')) return previous;
+  const packageError = /\b(ERR_(?:PNPM|NPM)_[A-Z0-9_]{2,64})\b/.exec(message)?.[1];
+  if (packageError) return packageError;
+  if (/\bpnpm was not found\b/.test(message)) return 'PNPM_NOT_FOUND';
+  return previous ?? /\b(EACCES|EPERM|ENOENT|ENOSPC|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|E401|E403|E404)\b/.exec(message)?.[1];
+}
+
 function sshFailureHint(logs) {
   const output = logs.slice(-12).join('\n');
   if (/host key verification failed|no .*host key is known|REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(output)) return 'Verify the host key by connecting to this host once in your local terminal with ssh, then retry.';

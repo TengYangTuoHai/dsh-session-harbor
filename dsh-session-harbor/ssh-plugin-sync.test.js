@@ -27,6 +27,9 @@ if (command === 'plugin') {
     cwd: env.HARBOR_TEST_PROFILE_DIR, env: { ...env, npm_execpath: process.argv[1] }, stdio: 'inherit',
   });
   process.exitCode = result.status ?? 1;
+  if (process.exitCode && env.HARBOR_TEST_COMPAT_FAILURE === '1') {
+    console.error('dsh: to accept the risk, run: dsh plugin --profile web allow-version @test/old-bundle@0.1.0 --dsh-version 0.2.2-rc.5 --accept-risk');
+  }
 } else if (command === 'add' || command === 'remove') {
   const [, spec, ...flags] = args;
   assert.ok(flags.includes('--ignore-scripts'));
@@ -34,7 +37,16 @@ if (command === 'plugin') {
   const manifest = JSON.parse(readFileSync('package.json', 'utf8'));
   if (command === 'add') {
     assert.ok(flags.includes('--save-exact'));
-    if (env.HARBOR_TEST_FAIL_ADD === '1') process.exit(1);
+    const storeArg = flags.indexOf('--store-dir');
+    if (storeArg !== -1) {
+      assert.equal(flags[storeArg + 1], env.HARBOR_TEST_STORE);
+      trace(['use-recorded-store']);
+    }
+    if (env.HARBOR_TEST_FAIL_ADD === '1' || (env.HARBOR_TEST_STORE && storeArg === -1)) {
+      process.stderr.write('session-harbor ssh: plugin check complete\\nENOENT\\n');
+      process.stderr.write('Error: ERR_PNPM_UNEXPECTED_STORE\\n  fixture-private-install-output');
+      process.exit(1);
+    }
     const [name, version] = spec.split('@');
     const directory = join('node_modules', name);
     mkdirSync(directory, { recursive: true });
@@ -61,7 +73,7 @@ if (command === 'plugin') {
 
 const legacyName = '@local/dsh-t3-session-sidebar';
 
-async function fixture(t, { installed, legacy, fail = false, failRemove = false }) {
+async function fixture(t, { installed, legacy, fail = false, compatibilityFailure = false, failRemove = false, recordedStore = null }) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'harbor-ssh-')));
   const path = join(root, "dsh's executable");
   const cwd = await mkdir(join(root, "device's workspace"), { recursive: true });
@@ -77,6 +89,14 @@ async function fixture(t, { installed, legacy, fail = false, failRemove = false 
     await writeFile(join(directory, 'package.json'), JSON.stringify({ name, version }));
     manifest.dependencies[name] = version;
   }
+  let store = '';
+  if (recordedStore) {
+    store = join(root, "previous store's directory", 'v11');
+    await mkdir(store, { recursive: true });
+    await mkdir(join(profileDir, 'node_modules'), { recursive: true });
+    const metadata = recordedStore === 'json' ? JSON.stringify({ storeDir: store }) : `storeDir: ${JSON.stringify(store)}\n`;
+    await writeFile(join(profileDir, 'node_modules', '.modules.yaml'), metadata);
+  }
   await writeFile(manifestPath, JSON.stringify(manifest));
   await writeFile(path, fakeDsh, { mode: 0o700 });
   const manager = new ConnectionManager({
@@ -87,6 +107,7 @@ async function fixture(t, { installed, legacy, fail = false, failRemove = false 
         ...process.env, SHELL: '/bin/sh', HARBOR_TEST_PROFILE: profile, HARBOR_TEST_CWD: cwd,
         HARBOR_TEST_PROFILE_DIR: profileDir, HARBOR_TEST_TRACE: trace,
         HARBOR_TEST_FAIL_ADD: String(Number(fail)), HARBOR_TEST_FAIL_REMOVE: String(Number(failRemove)),
+        HARBOR_TEST_COMPAT_FAILURE: String(Number(compatibilityFailure)), HARBOR_TEST_STORE: store,
       } }),
     fetch: async () => new Response(null, {
       status: 303, headers: { location: './', 'set-cookie': ['dsh-auth-fixture', 'test; HttpOnly'].join('=') },
@@ -161,5 +182,23 @@ test('a plugin install failure leaves the SSH connection usable and surfaces the
   });
   assert.equal(payload.connections[0].status, 'connected');
   assert.equal(payload.connections[0].pluginSyncFailedVersion, pluginVersion);
-  assert.equal((await manager.disconnect(connection.id)).pluginSyncFailedVersion, undefined);
+  assert.equal(payload.connections[0].pluginSyncErrorCode, 'ERR_PNPM_UNEXPECTED_STORE');
+  assert.doesNotMatch(JSON.stringify(payload), /fixture-private-install-output/);
+  const disconnected = await manager.disconnect(connection.id);
+  assert.equal(disconnected.pluginSyncFailedVersion, undefined);
+  assert.equal(disconnected.pluginSyncErrorCode, undefined);
+});
+
+for (const recordedStore of ['json', 'yaml']) {
+  test(`an unexpected pnpm store retries with the recorded ${recordedStore} path`, async t => {
+    const { connection, events } = await fixture(t, { recordedStore });
+    assert.deepEqual(events, [install, install, ['use-recorded-store'], ['start']]);
+    assert.equal(connection.pluginSyncFailedVersion, undefined);
+    assert.equal(connection.pluginSyncErrorCode, undefined);
+  });
+}
+
+test('a DSH compatibility rejection identifies the package and runtime', async t => {
+  const { connection } = await fixture(t, { fail: true, compatibilityFailure: true });
+  assert.equal(connection.pluginSyncErrorCode, 'DSH_INCOMPATIBLE_PLUGIN (@test/old-bundle@0.1.0, DSH 0.2.2-rc.5)');
 });
