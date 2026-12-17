@@ -426,7 +426,15 @@ export async function apply(ctx) {
     const initialize = (async () => {
       domain = await host.storageDomain.open(sshTargetsSpec);
       if (disposed || remoteClosed) return;
-      ssh = new SshService({ targets: domain.table('targets') });
+      const localDshVersion = () => {
+        try {
+          const rows = webServer.collectIndexInjections(connection.browserPeer);
+          const boot = rows.find(row => row.kind === 'global' && row.name === '__DSH_BOOT__')?.value;
+          if (typeof boot?.release?.version === 'string' && boot.release.version) return boot.release.version;
+        } catch { /* fall back to the process version */ }
+        return typeof process.env.DSH_CLIENT_VERSION === 'string' ? process.env.DSH_CLIENT_VERSION : null;
+      };
+      ssh = new SshService({ targets: domain.table('targets'), localDshVersion });
       await ssh.initialize();
       if (disposed || remoteClosed) return;
       // The saved device IDs distinguish live devices from obsolete mirrored IDs,

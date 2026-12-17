@@ -5,9 +5,11 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { pluginName, pluginVersion, pluginSyncScript } from './plugin-sync.js';
+import { DSH_UPGRADE_COMPLETE, dshUpgradeCommand } from './dsh-upgrade.js';
 
 const CONTROL = /[\x00-\x1f\x7f]/;
 const MAX_LINE_BYTES = 16384;
+const DSH_UPGRADE_TIMEOUT_MS = 300000;
 const PLUGIN_SYNC_TIMEOUT_MS = 150000;
 const PLUGIN_SYNC_START = 'session-harbor ssh: checking plugin';
 const PLUGIN_SYNC_READY = 'session-harbor ssh: plugin check complete';
@@ -86,6 +88,53 @@ export class ConnectionManager {
     const record = this._require(id);
     if (!isActive(record)) throw new Error(record.state.error ?? 'SSH connection was disconnected.');
     return record.connected.promise;
+  }
+
+  /**
+   * Upgrade the remote DSH CLI to the local release over a one-off OpenSSH
+   * login shell. Does not touch the live connection's processes.
+   * @param options - saved SSH connection options.
+   * @param version - local DSH release version to install.
+   * @returns {Promise<{version: string}>} after dsh --version reports the requested release.
+   */
+  upgradeDsh(options, version) {
+    const settings = validateConnectOptions(options);
+    const args = [...this._sshOptions(), '--', settings.host, dshUpgradeCommand(version)];
+    return new Promise((resolve, reject) => {
+      let child;
+      let timer;
+      let settled = false;
+      let output = '';
+      const finish = (error, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        error ? reject(error) : resolve(value);
+      };
+      try {
+        child = this.options.spawn(this.options.sshPath, args, { shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      const collect = stream => stream?.on('data', chunk => {
+        if (output.length < 65536) output += chunk.toString('utf8');
+      });
+      collect(child.stdout);
+      collect(child.stderr);
+      child.once('error', error => finish(error instanceof Error ? error : new Error(String(error))));
+      child.once('exit', (code, signal) => {
+        if (code === 0 || output.includes(DSH_UPGRADE_COMPLETE)) finish(null, { version });
+        else {
+          const tail = output.trim().split('\n').slice(-5).join(' ').slice(0, 1000);
+          finish(new Error('DSH upgrade failed' + (signal ? ' (signal ' + signal + ')' : code === null ? '' : ' (exit ' + code + ')') + ': ' + tail));
+        }
+      });
+      timer = setTimeout(() => {
+        try { child.kill('SIGTERM'); } catch { /* the timeout error is the outcome */ }
+        finish(new Error('DSH upgrade timed out.'));
+      }, DSH_UPGRADE_TIMEOUT_MS);
+    });
   }
 
   getOpenUrl(id) {

@@ -2359,6 +2359,7 @@ window.__ModuleLoader__.load({
         pluginSyncNote: 'Connecting installs Session Harbor on the remote device if missing and upgrades older versions to the local version.',
         pluginSyncFailed: 'Could not install Session Harbor {version} on this host. Remote pinning and settling may be limited.',
         connect: 'Connect', disconnect: 'Disconnect', cancelConnection: 'Cancel connection', cancel: 'Cancel',
+        upgradeDsh: 'Upgrade DSH', upgrading: 'Upgrading DSH…', upgradeDone: 'DSH upgraded to {version}. Reconnecting…',
         remove: 'Delete', close: 'Close', removeQuestion: 'Delete {host}?', removeActiveQuestion: 'Disconnect and delete {host}?',
         hostAction: '{action} ({host})', loading: 'Loading SSH connections…', empty: 'No saved SSH hosts.',
         refresh: 'Refresh', refreshing: 'Refreshing…', retry: 'Retry', requiredHost: 'Enter an SSH address or choose a host.',
@@ -2392,6 +2393,9 @@ window.__ModuleLoader__.load({
         disconnect: '切断',
         cancelConnection: '接続をキャンセル',
         cancel: 'キャンセル',
+        upgradeDsh: 'DSH をアップグレード',
+        upgrading: 'DSH をアップグレード中…',
+        upgradeDone: 'DSH を {version} にアップグレードしました。再接続中…',
         remove: '削除',
         close: '閉じる',
         removeQuestion: '「{host}」を削除しますか？',
@@ -2435,6 +2439,9 @@ window.__ModuleLoader__.load({
         disconnect: 'Desconectar',
         cancelConnection: 'Cancelar conexión',
         cancel: 'Cancelar',
+        upgradeDsh: 'Actualizar DSH',
+        upgrading: 'Actualizando DSH…',
+        upgradeDone: 'DSH actualizado a {version}. Reconectando…',
         remove: 'Eliminar',
         close: 'Cerrar',
         removeQuestion: '¿Eliminar {host}?',
@@ -2478,6 +2485,9 @@ window.__ModuleLoader__.load({
         disconnect: 'Déconnecter',
         cancelConnection: 'Annuler la connexion',
         cancel: 'Annuler',
+        upgradeDsh: 'Mettre à jour DSH',
+        upgrading: 'Mise à jour de DSH…',
+        upgradeDone: 'DSH mis à jour vers {version}. Reconnexion…',
         remove: 'Supprimer',
         close: 'Fermer',
         removeQuestion: 'Supprimer {host} ?',
@@ -2521,6 +2531,9 @@ window.__ModuleLoader__.load({
         disconnect: 'Trennen',
         cancelConnection: 'Verbindungsaufbau abbrechen',
         cancel: 'Abbrechen',
+        upgradeDsh: 'DSH aktualisieren',
+        upgrading: 'DSH wird aktualisiert…',
+        upgradeDone: 'DSH auf {version} aktualisiert. Verbindung wird wiederhergestellt…',
         remove: 'Löschen',
         close: 'Schließen',
         removeQuestion: '{host} löschen?',
@@ -2564,6 +2577,9 @@ window.__ModuleLoader__.load({
         disconnect: 'Отключиться',
         cancelConnection: 'Отменить подключение',
         cancel: 'Отмена',
+        upgradeDsh: 'Обновить DSH',
+        upgrading: 'Обновление DSH…',
+        upgradeDone: 'DSH обновлён до {version}. Переподключение…',
         remove: 'Удалить',
         close: 'Закрыть',
         removeQuestion: 'Удалить хост «{host}»?',
@@ -2607,6 +2623,9 @@ window.__ModuleLoader__.load({
         disconnect: 'Desconectar',
         cancelConnection: 'Cancelar conexão',
         cancel: 'Cancelar',
+        upgradeDsh: 'Atualizar DSH',
+        upgrading: 'Atualizando DSH…',
+        upgradeDone: 'DSH atualizado para {version}. Reconectando…',
         remove: 'Excluir',
         close: 'Fechar',
         removeQuestion: 'Excluir {host}?',
@@ -2634,6 +2653,7 @@ window.__ModuleLoader__.load({
         pluginSyncNote: '连接时会为远端安装缺失的 Session Harbor，或将旧版升级到本机版本。',
         pluginSyncFailed: '无法在此设备上安装 Session Harbor {version}。远端会话的置顶和完成操作可能受限。',
         connect: '连接', disconnect: '断开连接', cancelConnection: '取消连接', cancel: '取消',
+        upgradeDsh: '升级 DSH', upgrading: '正在升级 DSH…', upgradeDone: 'DSH 已升级到 {version}，正在重新连接…',
         remove: '删除', close: '关闭', removeQuestion: '删除 {host}？', removeActiveQuestion: '断开连接并删除 {host}？',
         hostAction: '{action}（{host}）', loading: '正在加载 SSH 连接…', empty: '暂无已保存的 SSH 主机。',
         refresh: '刷新', refreshing: '正在刷新…', retry: '重试', requiredHost: '请输入 SSH 地址或选择主机。',
@@ -2681,8 +2701,8 @@ window.__ModuleLoader__.load({
       const getLocale = ctx.locale.getSnapshot.bind(ctx.locale);
       const invalidResponse = () => new Error(t('invalidResponse'));
 
-      async function request(signal, args) {
-        const timeout = AbortSignal.timeout(15000);
+      async function request(signal, args, timeoutMs = 15000) {
+        const timeout = AbortSignal.timeout(timeoutMs);
         try {
           const response = await fetch('/api/t3-ssh', {
             method: args ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store',
@@ -2712,6 +2732,7 @@ window.__ModuleLoader__.load({
         const [snapshot, setSnapshot] = React.useState(null);
         const [loadError, setLoadError] = React.useState('');
         const [error, setError] = React.useState('');
+        const [notice, setNotice] = React.useState('');
         const [busy, setBusy] = React.useState('');
         const [adding, setAdding] = React.useState(false);
         const [advanced, setAdvanced] = React.useState(false);
@@ -2767,6 +2788,7 @@ window.__ModuleLoader__.load({
           session.poll?.abort();
           setBusy(action);
           setError('');
+          setNotice('');
           try { await operation(session.signal); }
           catch (failure) {
             if (!session.signal.aborted) {
@@ -2827,6 +2849,12 @@ window.__ModuleLoader__.load({
         const changeConnection = (action, id) => run(action, async signal => {
           updateConnection(await request(signal, { action, id }));
         });
+        const upgradeDsh = target => run('upgrade-dsh', async signal => {
+          const result = await request(signal, { action: 'upgrade-dsh', id: target.id }, 300000);
+          if (typeof result.upgraded !== 'string' || !result.upgraded) throw invalidResponse();
+          if (result.connection) updateConnection(result);
+          setNotice(t('upgradeDone', { version: result.upgraded }));
+        });
         const remove = target => run('remove', async signal => {
           const result = await request(signal, { action: 'remove', id: target.id });
           if (typeof result.removed !== 'boolean') throw invalidResponse();
@@ -2865,6 +2893,9 @@ window.__ModuleLoader__.load({
               h('p', { className: 't3-ssh-meta t3-ssh-warning', role: 'status' }, pluginWarning)),
             h('span', { className: 't3-ssh-status', 'data-status': status, role: 'status' }, statusLabel),
             h('div', { className: 't3-ssh-actions' },
+              target && button(busy === 'upgrade-dsh' ? t('upgrading') : t('upgradeDsh'), () => upgradeDsh(target), {
+                'aria-label': hostAction(t('upgradeDsh'), name), variant: 'outline',
+              }),
               button(label, () => changeConnection(action, live ? connection.id : target.id), {
                 'aria-label': hostAction(label, name), variant: live ? 'outline' : 'primary',
               }),
@@ -2895,6 +2926,7 @@ window.__ModuleLoader__.load({
           loadError && h('div', { className: 't3-ssh-feedback', role: 'alert' }, h('span', { className: 't3-ssh-error' }, loadError),
             button(t('retry'), () => run('retry', signal => load(signal)))),
           error && !removing && h('p', { className: 't3-ssh-feedback t3-ssh-error', role: 'alert' }, error),
+          notice && h('p', { className: 't3-ssh-feedback', role: 'status' }, notice),
           rows.length > 0 && h('div', { className: 't3-ssh-list' }, rows.map(hostRow)),
           !snapshot && !loadError && h('p', { className: 't3-ssh-meta', role: 'status' }, t('loading')),
           snapshot && !rows.length && !adding && h('p', { className: 't3-ssh-meta' }, t('empty')),

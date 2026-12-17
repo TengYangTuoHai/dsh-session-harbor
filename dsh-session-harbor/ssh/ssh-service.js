@@ -28,11 +28,12 @@ export function normalizeTarget(value) {
 
 /** Saved device settings and connection lifecycle. Only connection options are persisted. */
 export class SshService {
-  constructor({ targets, manager, configPath, readConfig = readSshConfig, ...managerOptions }) {
+  constructor({ targets, manager, configPath, readConfig = readSshConfig, localDshVersion, ...managerOptions }) {
     this.table = targets;
     this.manager = manager ?? new ConnectionManager({ ...managerOptions, ...(configPath ? { configPath } : {}) });
     this.configPath = configPath;
     this.readConfig = readConfig;
+    this.localDshVersion = localDshVersion;
     this.targets = new Map();
     this.config = { path: configPath ?? '~/.ssh/config', hosts: [], warnings: [] };
     this.writeQueue = Promise.resolve();
@@ -110,8 +111,31 @@ export class SshService {
         await this.manager.disconnect(id);
         return { connection: this.manager.get(id) };
       });
+      case 'upgrade-dsh': return this.upgradeDsh(request.id);
       default: throw new Error('Unknown SSH action');
     }
+  }
+
+  /**
+   * Upgrade the remote DSH CLI to the local DSH version, then reconnect a live
+   * connection so the new release is what the device runtime talks to.
+   * @param targetId - saved target ID.
+   * @returns the upgraded version and the replacement connection when one was live.
+   */
+  async upgradeDsh(targetId) {
+    return this.serialize(async () => {
+      const id = identifier(targetId);
+      const target = this.targets.get(id);
+      if (!target) throw new Error('Saved SSH target was not found');
+      const source = this.localDshVersion;
+      const version = typeof source === 'function' ? await source() : source;
+      await this.manager.upgradeDsh(validateConnectOptions(target), version);
+      const live = this.connectionFor(id);
+      if (!live) return { upgraded: version };
+      await this.manager.disconnect(live.id);
+      const connection = this.manager.connect(validateConnectOptions(target));
+      return { upgraded: version, connection };
+    });
   }
 
 

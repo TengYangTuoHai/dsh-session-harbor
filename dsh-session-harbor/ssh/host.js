@@ -16,7 +16,7 @@ export const sshTargetsSpec = { name: 'local_t3_ssh', version: 1, tables: { targ
 const actionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('refresh') }).strict(),
   z.object({ action: z.literal('save'), target: options.extend({ id: id.optional() }) }).strict(),
-  ...['connect', 'disconnect', 'remove'].map(action => z.object({ action: z.literal(action), id }).strict()),
+  ...['connect', 'disconnect', 'remove', 'upgrade-dsh'].map(action => z.object({ action: z.literal(action), id }).strict()),
 ]);
 const maxBodyBytes = 48 * 1024;
 const apiPath = /^\/api(?:\/[^?]*)?(?:\?.*)?$/;
@@ -91,6 +91,10 @@ export function createSshSettingsHandler(connection, getService, removeMirror) {
       const result = await ssh.execute(request);
       if (request.action === 'remove' && result.removed) await removeMirror(request.id);
       if (request.action === 'refresh') return sendJson(res, 200, publicSnapshot(result));
+      if (request.action === 'upgrade-dsh') return sendJson(res, 200, {
+        upgraded: result.upgraded,
+        ...(result.connection ? { connection: publicConnection(result.connection) } : {}),
+      });
       if (result.target) return sendJson(res, 200, { target: publicTarget(result.target) });
       if (result.connection) return sendJson(res, 200, { connection: publicConnection(result.connection) });
       return sendJson(res, 200, result);
