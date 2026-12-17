@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
-import { apply, createNativeResourceHandler, inject } from './index.js';
+import { apply, createNativeResourceHandler, inject, SNAPSHOT_WAIT_MS } from './index.js';
 import { REMOTE_INDEX_DOMAIN } from './remote-index.js';
 import { SshService } from './ssh/ssh-service.js';
 import { RemoteBridge } from './ssh/remote-bridge.js';
@@ -187,6 +187,20 @@ test('a machine reports its own liveness, and a held snapshot carries it out', a
   } finally {
     await f.close();
   }
+});
+test('snapshot long polls stay inside the desktop update request-drain budget', async () => {
+  // DSH Desktop refuses installation when in-flight /api requests have not
+  // drained within 10 s (desktop update: task inspection timed out). Both
+  // snapshot long polls run continuously while the sidebar is mounted.
+  assert.ok(SNAPSHOT_WAIT_MS <= 5000, `long poll wait must leave headroom below the 10 s desktop update deadline, got ${SNAPSHOT_WAIT_MS} ms`);
+  const f = await fixture();
+  try {
+    const initial = await readPlacement(f);
+    const started = Date.now();
+    const reply = await readPlacement(f, { epoch: initial.epoch, revision: initial.revision }, AbortSignal.timeout(SNAPSHOT_WAIT_MS + 1000));
+    assert.ok(reply.revision >= initial.revision);
+    assert.ok(Date.now() - started < 10000, 'an idle long poll must finish before the desktop update lock deadline');
+  } finally { await f.close(); }
 });
 test('snapshot long poll wakes after durable placement changes and aborts cleanly', async () => {
   const f = await fixture();

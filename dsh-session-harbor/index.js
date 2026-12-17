@@ -23,6 +23,11 @@ const DOMAIN = 'local_t3_session_sidebar';
 import { PLACEMENT_CONTRACT } from './contract.js';
 
 export { PLACEMENT_CONTRACT };
+// Desktop updates drain in-flight /api requests before installing, with a 10 s
+// deadline. Snapshot long polls run continuously while the sidebar is open, so
+// they must always return well inside that budget; the client immediately
+// re-polls on the next tick when nothing changed.
+export const SNAPSHOT_WAIT_MS = 3000;
 const recordSchema = z.object({
   settled: z.boolean(),
   settledAt: z.number().finite().nullable(),
@@ -253,7 +258,7 @@ export async function apply(ctx) {
       };
       waiters.add(done);
       signal.addEventListener('abort', done, { once: true });
-      timer = setTimeout(done, 25000);
+      timer = setTimeout(done, SNAPSHOT_WAIT_MS);
       startPlacementPoll();
     });
   }
@@ -505,7 +510,7 @@ export async function apply(ctx) {
             const done = () => { clearTimeout(timer); request.signal.removeEventListener('abort', done); remoteWaiters.delete(done); resolve(); };
             remoteWaiters.add(done);
             request.signal.addEventListener('abort', done, { once: true });
-            timer = setTimeout(done, 25000);
+            timer = setTimeout(done, SNAPSHOT_WAIT_MS);
           });
         }
         if (remoteClosed || request.signal.aborted) throw new Error('Request cancelled');
