@@ -1,21 +1,32 @@
 {
   "name": "dsh-session-harbor",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Manage local and SSH device sessions from one DeepSeek Harness sidebar.",
-  "keywords": ["dsh-plugin", "deepseek-harness", "session-management", "ssh", "sidebar"],
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "session-management",
+    "ssh",
+    "sidebar"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/TengYangTuoHai/dsh-session-harbor.git",
     "directory": "dsh-session-harbor"
   },
   "license": "MIT",
-  "engines": { "dsh": "^0.3.0-rc.1" },
+  "engines": {
+    "dsh": "^0.3.0-rc.1"
+  },
   "scripts": {
     "build": "node ../tools/build-client.mjs",
     "check:build": "node ../tools/build-client.mjs --check",
     "test": "node --test *.test.js"
   },
-  "publishConfig": { "access": "public", "registry": "https://registry.npmjs.org/" },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "type": "module",
   "exports": {
     ".": "./index.js",
