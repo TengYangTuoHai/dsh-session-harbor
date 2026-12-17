@@ -2360,6 +2360,7 @@ window.__ModuleLoader__.load({
         pluginSyncFailed: 'Could not install Session Harbor {version} on this host. Remote pinning and settling may be limited.',
         connect: 'Connect', disconnect: 'Disconnect', cancelConnection: 'Cancel connection', cancel: 'Cancel',
         upgradeDsh: 'Upgrade DSH', upgrading: 'Upgrading DSH…', upgradeDone: 'DSH upgraded to {version}. Reconnecting…',
+        dshAligned: 'DSH {version} is already aligned with this device', dshVersionUnknown: 'Remote DSH version is unknown',
         remove: 'Delete', close: 'Close', removeQuestion: 'Delete {host}?', removeActiveQuestion: 'Disconnect and delete {host}?',
         hostAction: '{action} ({host})', loading: 'Loading SSH connections…', empty: 'No saved SSH hosts.',
         refresh: 'Refresh', refreshing: 'Refreshing…', retry: 'Retry', requiredHost: 'Enter an SSH address or choose a host.',
@@ -2396,6 +2397,8 @@ window.__ModuleLoader__.load({
         upgradeDsh: 'DSH をアップグレード',
         upgrading: 'DSH をアップグレード中…',
         upgradeDone: 'DSH を {version} にアップグレードしました。再接続中…',
+        dshAligned: 'DSH {version} はこのデバイスと揃っています',
+        dshVersionUnknown: 'リモート DSH のバージョンを確認できません',
         remove: '削除',
         close: '閉じる',
         removeQuestion: '「{host}」を削除しますか？',
@@ -2442,6 +2445,8 @@ window.__ModuleLoader__.load({
         upgradeDsh: 'Actualizar DSH',
         upgrading: 'Actualizando DSH…',
         upgradeDone: 'DSH actualizado a {version}. Reconectando…',
+        dshAligned: 'DSH {version} ya coincide con este dispositivo',
+        dshVersionUnknown: 'No se pudo determinar la versión remota de DSH',
         remove: 'Eliminar',
         close: 'Cerrar',
         removeQuestion: '¿Eliminar {host}?',
@@ -2488,6 +2493,8 @@ window.__ModuleLoader__.load({
         upgradeDsh: 'Mettre à jour DSH',
         upgrading: 'Mise à jour de DSH…',
         upgradeDone: 'DSH mis à jour vers {version}. Reconnexion…',
+        dshAligned: 'DSH {version} correspond déjà à cet appareil',
+        dshVersionUnknown: 'La version distante de DSH est inconnue',
         remove: 'Supprimer',
         close: 'Fermer',
         removeQuestion: 'Supprimer {host} ?',
@@ -2534,6 +2541,8 @@ window.__ModuleLoader__.load({
         upgradeDsh: 'DSH aktualisieren',
         upgrading: 'DSH wird aktualisiert…',
         upgradeDone: 'DSH auf {version} aktualisiert. Verbindung wird wiederhergestellt…',
+        dshAligned: 'DSH {version} entspricht bereits diesem Gerät',
+        dshVersionUnknown: 'Die Remote-DSH-Version ist unbekannt',
         remove: 'Löschen',
         close: 'Schließen',
         removeQuestion: '{host} löschen?',
@@ -2580,6 +2589,8 @@ window.__ModuleLoader__.load({
         upgradeDsh: 'Обновить DSH',
         upgrading: 'Обновление DSH…',
         upgradeDone: 'DSH обновлён до {version}. Переподключение…',
+        dshAligned: 'DSH {version} уже совпадает с этим устройством',
+        dshVersionUnknown: 'Не удалось определить версию DSH на удалённом устройстве',
         remove: 'Удалить',
         close: 'Закрыть',
         removeQuestion: 'Удалить хост «{host}»?',
@@ -2626,6 +2637,8 @@ window.__ModuleLoader__.load({
         upgradeDsh: 'Atualizar DSH',
         upgrading: 'Atualizando DSH…',
         upgradeDone: 'DSH atualizado para {version}. Reconectando…',
+        dshAligned: 'DSH {version} já está alinhado com este dispositivo',
+        dshVersionUnknown: 'Não foi possível determinar a versão remota do DSH',
         remove: 'Excluir',
         close: 'Fechar',
         removeQuestion: 'Excluir {host}?',
@@ -2654,6 +2667,7 @@ window.__ModuleLoader__.load({
         pluginSyncFailed: '无法在此设备上安装 Session Harbor {version}。远端会话的置顶和完成操作可能受限。',
         connect: '连接', disconnect: '断开连接', cancelConnection: '取消连接', cancel: '取消',
         upgradeDsh: '升级 DSH', upgrading: '正在升级 DSH…', upgradeDone: 'DSH 已升级到 {version}，正在重新连接…',
+        dshAligned: 'DSH {version} 已与本机版本一致', dshVersionUnknown: '无法确定远端 DSH 版本',
         remove: '删除', close: '关闭', removeQuestion: '删除 {host}？', removeActiveQuestion: '断开连接并删除 {host}？',
         hostAction: '{action}（{host}）', loading: '正在加载 SSH 连接…', empty: '暂无已保存的 SSH 主机。',
         refresh: '刷新', refreshing: '正在刷新…', retry: '重试', requiredHost: '请输入 SSH 地址或选择主机。',
@@ -2734,6 +2748,7 @@ window.__ModuleLoader__.load({
         const [error, setError] = React.useState('');
         const [notice, setNotice] = React.useState('');
         const [busy, setBusy] = React.useState('');
+        const [busyTargetId, setBusyTargetId] = React.useState('');
         const [adding, setAdding] = React.useState(false);
         const [advanced, setAdvanced] = React.useState(false);
         const [draft, setDraft] = React.useState(sshDefaults);
@@ -2754,14 +2769,19 @@ window.__ModuleLoader__.load({
 
         React.useEffect(() => {
           const lifetime = new AbortController();
-          const session = { signal: lifetime.signal, poll: null, busy: false };
+          const session = { signal: lifetime.signal, poll: null, busy: false, primed: false };
           sessionRef.current = session;
           const poll = async () => {
             if (session.signal.aborted || session.busy || session.poll || document.visibilityState === 'hidden') return;
             const controller = new AbortController();
             session.poll = controller;
             const signal = AbortSignal.any([session.signal, controller.signal]);
-            try { await load(signal); }
+            try {
+              if (!session.primed) {
+                await load(signal, { action: 'refresh' });
+                session.primed = true;
+              } else await load(signal);
+            }
             catch (failure) { if (!signal.aborted) setLoadError(failure.message); }
             finally { session.poll = null; }
           };
@@ -2781,12 +2801,13 @@ window.__ModuleLoader__.load({
           addButton.current?.focus();
         }, [adding, busy]);
 
-        const run = async (action, operation) => {
+        const run = async (action, operation, targetId = '') => {
           const session = sessionRef.current;
           if (!session || session.signal.aborted || session.busy) return;
           session.busy = true;
           session.poll?.abort();
           setBusy(action);
+          setBusyTargetId(targetId);
           setError('');
           setNotice('');
           try { await operation(session.signal); }
@@ -2797,7 +2818,7 @@ window.__ModuleLoader__.load({
             }
           } finally {
             session.busy = false;
-            if (!session.signal.aborted) setBusy('');
+            if (!session.signal.aborted) { setBusy(''); setBusyTargetId(''); }
           }
         };
         const hosts = snapshot?.config.hosts ?? [];
@@ -2853,8 +2874,12 @@ window.__ModuleLoader__.load({
           const result = await request(signal, { action: 'upgrade-dsh', id: target.id }, 300000);
           if (typeof result.upgraded !== 'string' || !result.upgraded) throw invalidResponse();
           if (result.connection) updateConnection(result);
+          setSnapshot(current => current && ({
+            ...current,
+            remoteDshVersions: { ...(current.remoteDshVersions ?? {}), [target.id]: result.upgraded },
+          }));
           setNotice(t('upgradeDone', { version: result.upgraded }));
-        });
+        }, target.id);
         const remove = target => run('remove', async signal => {
           const result = await request(signal, { action: 'remove', id: target.id });
           if (typeof result.removed !== 'boolean') throw invalidResponse();
@@ -2871,12 +2896,20 @@ window.__ModuleLoader__.load({
           type: 'button', variant: 'outline', size: 'sm', onClick, disabled: !!busy, ...props,
         }, label);
         const hostAction = (action, host) => t('hostAction', { action, host });
+        const localDshVersion = typeof snapshot?.localDshVersion === 'string' && snapshot.localDshVersion ? snapshot.localDshVersion : null;
         const hostRow = ({ target, connection }) => {
           const { host, label: savedLabel, profile, cwd, dshPath } = target ?? connection;
           const name = savedLabel || host;
           const configHost = hosts.find(item => item.alias === host);
           const address = configHost ? sshAddress(configHost) : host;
-          const details = [address !== name && address, profile !== 'web' && profile, cwd, dshPath !== 'dsh' && dshPath].filter(Boolean).join(' · ');
+          const remoteDshVersion = target ? snapshot?.remoteDshVersions?.[target.id] ?? null : null;
+          const aligned = !!localDshVersion && !!remoteDshVersion && remoteDshVersion === localDshVersion;
+          const canUpgrade = !!target && !!localDshVersion && !!remoteDshVersion && !aligned;
+          const upgradeTitle = !localDshVersion || !remoteDshVersion
+            ? t('dshVersionUnknown')
+            : aligned ? t('dshAligned', { version: remoteDshVersion }) : undefined;
+          const upgrading = busy === 'upgrade-dsh' && busyTargetId === target?.id;
+          const details = [address !== name && address, profile !== 'web' && profile, cwd, dshPath !== 'dsh' && dshPath, remoteDshVersion && 'DSH ' + remoteDshVersion].filter(Boolean).join(' · ');
           const status = connection?.status || 'disconnected';
           const statusLabel = connection?.phase === 'syncing-plugin' ? t('checkingPlugin') : t(status);
           const pluginWarning = connection?.pluginSyncFailedVersion
@@ -2893,8 +2926,8 @@ window.__ModuleLoader__.load({
               h('p', { className: 't3-ssh-meta t3-ssh-warning', role: 'status' }, pluginWarning)),
             h('span', { className: 't3-ssh-status', 'data-status': status, role: 'status' }, statusLabel),
             h('div', { className: 't3-ssh-actions' },
-              target && button(busy === 'upgrade-dsh' ? t('upgrading') : t('upgradeDsh'), () => upgradeDsh(target), {
-                'aria-label': hostAction(t('upgradeDsh'), name), variant: 'outline',
+              target && button(upgrading ? t('upgrading') : t('upgradeDsh'), () => upgradeDsh(target), {
+                'aria-label': hostAction(t('upgradeDsh'), name), title: upgradeTitle, disabled: !!busy || !canUpgrade, variant: 'outline',
               }),
               button(label, () => changeConnection(action, live ? connection.id : target.id), {
                 'aria-label': hostAction(label, name), variant: live ? 'outline' : 'primary',

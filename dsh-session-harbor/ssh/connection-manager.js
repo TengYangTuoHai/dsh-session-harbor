@@ -5,11 +5,12 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { pluginName, pluginVersion, pluginSyncScript } from './plugin-sync.js';
-import { DSH_UPGRADE_COMPLETE, dshUpgradeCommand } from './dsh-upgrade.js';
+import { DSH_UPGRADE_COMPLETE, dshUpgradeCommand, dshVersionCommand, parseDshVersion } from './dsh-upgrade.js';
 
 const CONTROL = /[\x00-\x1f\x7f]/;
 const MAX_LINE_BYTES = 16384;
 const DSH_UPGRADE_TIMEOUT_MS = 300000;
+const DSH_VERSION_TIMEOUT_MS = 20000;
 const PLUGIN_SYNC_TIMEOUT_MS = 150000;
 const PLUGIN_SYNC_START = 'session-harbor ssh: checking plugin';
 const PLUGIN_SYNC_READY = 'session-harbor ssh: plugin check complete';
@@ -45,6 +46,7 @@ export class ConnectionManager {
     }
     this.options = { sshPath, configPath: configPath === undefined ? undefined : resolve(configPath === '~' ? homedir() : configPath.startsWith('~/') ? join(homedir(), configPath.slice(2)) : configPath), startupTimeoutMs, spawn, fetch, allocatePort, healthIntervalMs, healthRequestTimeoutMs, killGraceMs, maxConnections, maxHistory, maxLogLines };
     this.records = new Map();
+    this.probes = new Set();
     this.listeners = new Set();
     this.disposed = false;
   }
@@ -97,9 +99,8 @@ export class ConnectionManager {
    * @param version - local DSH release version to install.
    * @returns {Promise<{version: string}>} after dsh --version reports the requested release.
    */
-  upgradeDsh(options, version) {
-    const settings = validateConnectOptions(options);
-    const args = [...this._sshOptions(), '--', settings.host, dshUpgradeCommand(version)];
+  _runSshCommand(settings, command, timeoutMs, label) {
+    const args = [...this._sshOptions(), '--', settings.host, command];
     return new Promise((resolve, reject) => {
       let child;
       let timer;
@@ -109,6 +110,7 @@ export class ConnectionManager {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (child) this.probes.delete(child);
         error ? reject(error) : resolve(value);
       };
       try {
@@ -117,24 +119,45 @@ export class ConnectionManager {
         reject(error);
         return;
       }
+      this.probes.add(child);
       const collect = stream => stream?.on('data', chunk => {
         if (output.length < 65536) output += chunk.toString('utf8');
       });
       collect(child.stdout);
       collect(child.stderr);
       child.once('error', error => finish(error instanceof Error ? error : new Error(String(error))));
-      child.once('exit', (code, signal) => {
-        if (code === 0 || output.includes(DSH_UPGRADE_COMPLETE)) finish(null, { version });
-        else {
-          const tail = output.trim().split('\n').slice(-5).join(' ').slice(0, 1000);
-          finish(new Error('DSH upgrade failed' + (signal ? ' (signal ' + signal + ')' : code === null ? '' : ' (exit ' + code + ')') + ': ' + tail));
-        }
-      });
+      child.once('exit', (code, signal) => finish(null, { code, signal, output }));
       timer = setTimeout(() => {
         try { child.kill('SIGTERM'); } catch { /* the timeout error is the outcome */ }
-        finish(new Error('DSH upgrade timed out.'));
-      }, DSH_UPGRADE_TIMEOUT_MS);
+        finish(new Error(`${label} timed out.`));
+      }, timeoutMs);
     });
+  }
+
+  upgradeDsh(options, version) {
+    const settings = validateConnectOptions(options);
+    return this._runSshCommand(settings, dshUpgradeCommand(version, settings.dshPath), DSH_UPGRADE_TIMEOUT_MS, 'DSH upgrade')
+      .then(({ code, signal, output }) => {
+        if (code === 0 || output.includes(DSH_UPGRADE_COMPLETE)) return { version };
+        const tail = output.trim().split('\n').slice(-5).join(' ').slice(0, 1000);
+        throw new Error('DSH upgrade failed' + (signal ? ' (signal ' + signal + ')' : code === null ? '' : ' (exit ' + code + ')') + ': ' + tail);
+      });
+  }
+
+  /**
+   * Read the remote DSH CLI version over a one-off OpenSSH login shell.
+   * @param options - saved SSH connection options.
+   * @returns {Promise<string>} the version reported by dsh --version.
+   */
+  probeDshVersion(options) {
+    const settings = validateConnectOptions(options);
+    return this._runSshCommand(settings, dshVersionCommand(settings.dshPath), DSH_VERSION_TIMEOUT_MS, 'Remote DSH version check')
+      .then(({ code, signal, output }) => {
+        const version = code === 0 ? parseDshVersion(output) : null;
+        if (version) return version;
+        const tail = output.trim().split('\n').slice(-5).join(' ').slice(0, 1000);
+        throw new Error('Could not read remote DSH version' + (signal ? ' (signal ' + signal + ')' : code === null ? '' : ' (exit ' + code + ')') + ': ' + tail);
+      });
   }
 
   getOpenUrl(id) {
@@ -168,6 +191,9 @@ export class ConnectionManager {
 
   async dispose() {
     this.disposed = true;
+    for (const child of this.probes) {
+      try { child.kill('SIGTERM'); } catch { /* probe cleanup is best effort */ }
+    }
     await Promise.all([...this.records.keys()].map(id => this.disconnect(id)));
     this.listeners.clear();
   }

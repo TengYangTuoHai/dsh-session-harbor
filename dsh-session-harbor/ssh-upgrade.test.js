@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { dshUpgradeCommand, dshUpgradeScript, normalizeDshVersion } from './ssh/dsh-upgrade.js';
+import { dshUpgradeCommand, dshUpgradeScript, dshVersionCommand, parseDshVersion, normalizeDshVersion } from './ssh/dsh-upgrade.js';
 import { SshService } from './ssh/ssh-service.js';
 
 test('a remote DSH upgrade requires a DSH release version', () => {
@@ -14,12 +14,23 @@ test('the remote DSH upgrade script verifies the result and tries nvm npm fallba
   const script = dshUpgradeScript('0.3.0-rc.3');
   assert.match(script, /^set -eu\n/m);
   assert.match(script, /wanted='0\.3\.0-rc\.3'/);
-  assert.match(script, /dsh --version/);
+  assert.match(script, /"\$dsh_bin" --version/);
   assert.match(script, /npm_bin=\$\(command -v npm/);
   assert.match(script, /\.nvm\/versions\/node\/\*\/bin\/npm/);
   const command = dshUpgradeCommand('0.3.0-rc.3');
   assert.ok(command.startsWith('"\${SHELL:-/bin/sh}" -lc '));
   assert.ok(command.includes('wanted='));
+});
+
+test('remote DSH scripts use the saved executable and parse its version', () => {
+  const script = dshUpgradeScript('0.3.0-rc.3', '~/bin/dsh');
+  assert.ok(script.includes(`dsh_bin="$HOME"/'bin/dsh'`));
+  assert.equal(parseDshVersion('0.3.0-rc.3\n'), '0.3.0-rc.3');
+  assert.equal(parseDshVersion('DSH 0.3.0 (abcdef)\n'), '0.3.0');
+  assert.equal(parseDshVersion('not a version\n'), null);
+  const command = dshVersionCommand('/opt/dsh');
+  assert.ok(command.startsWith('"\${SHELL:-/bin/sh}" -lc '));
+  assert.match(command, /dsh_bin=.*\/opt\/dsh/);
 });
 
 function serviceFixture(connections) {
@@ -48,6 +59,29 @@ test('upgrading a disconnected remote DSH does not open a connection', async () 
   const result = await service.upgradeDsh('t1');
   assert.deepEqual(result, { upgraded: '0.3.0-rc.3' });
   assert.deepEqual(calls, [['upgrade', 'host-1', '0.3.0-rc.3']]);
+});
+
+test('upgrading one saved device leaves every other device alone', async () => {
+  const calls = [];
+  const manager = {
+    list: () => [],
+    probeDshVersion: async options => options.host === 'host-1' ? '0.2.0' : '0.3.0-rc.3',
+    upgradeDsh: async (options, version) => { calls.push(['upgrade', options.host, version]); return { version }; },
+  };
+  const service = new SshService({ targets: {}, manager, localDshVersion: () => '0.3.0-rc.3' });
+  service.targets.set('t1', { id: 't1', host: 'host-1', dshPath: 'dsh', profile: 'web', cwd: '' });
+  service.targets.set('t2', { id: 't2', host: 'host-2', dshPath: 'dsh', profile: 'web', cwd: '' });
+  const refreshed = await service.refresh();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(service.snapshot().remoteDshVersions.t1, '0.2.0');
+  assert.equal(service.snapshot().remoteDshVersions.t2, '0.3.0-rc.3');
+  assert.equal(service.snapshot().localDshVersion, '0.3.0-rc.3');
+  const result = await service.upgradeDsh('t1');
+  assert.deepEqual(result, { upgraded: '0.3.0-rc.3' });
+  assert.deepEqual(calls, [['upgrade', 'host-1', '0.3.0-rc.3']]);
+  assert.equal(service.snapshot().remoteDshVersions.t1, '0.3.0-rc.3');
+  assert.equal(service.snapshot().remoteDshVersions.t2, '0.3.0-rc.3');
+  assert.equal(refreshed.localDshVersion, '0.3.0-rc.3');
 });
 
 test('the upgrade-dsh SSH action reaches the same service path', async () => {
@@ -88,4 +122,38 @@ test('ConnectionManager.upgradeDsh rejects with the ssh output tail on failure',
   child.stderr.write('npm ERR! network blocked\n');
   child.emit('exit', 1, null);
   await assert.rejects(result, /DSH upgrade failed \(exit 1\): npm ERR! network blocked/);
+});
+
+
+test('ConnectionManager.probeDshVersion reads and validates dsh --version', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const { ConnectionManager } = await import('./ssh/connection-manager.js');
+  const calls = [];
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = () => {};
+  const manager = new ConnectionManager({ sshPath: 'ssh', spawn: (_file, args) => { calls.push(args); return child; } });
+  const result = manager.probeDshVersion({ host: 'host-1', dshPath: '/opt/dsh' });
+  child.stdout.write('0.3.0-rc.3\n');
+  child.emit('exit', 0, null);
+  assert.equal(await result, '0.3.0-rc.3');
+  assert.equal(calls[0].at(-2), 'host-1');
+  assert.match(calls[0].at(-1), /dsh_bin=.*\/opt\/dsh/);
+});
+
+test('ConnectionManager.probeDshVersion rejects unreadable versions', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const { ConnectionManager } = await import('./ssh/connection-manager.js');
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = () => {};
+  const manager = new ConnectionManager({ sshPath: 'ssh', spawn: () => child });
+  const result = manager.probeDshVersion({ host: 'host-1' });
+  child.stderr.write('dsh was not found\n');
+  child.emit('exit', 127, null);
+  await assert.rejects(result, /Could not read remote DSH version \(exit 127\)/);
 });

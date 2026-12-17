@@ -2,9 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { readSshConfig } from './ssh-config.js';
 import { ConnectionManager, validateConnectOptions } from './connection-manager.js';
 import { AutoConnect } from './auto-connect.js';
+import { normalizeDshVersion } from './dsh-upgrade.js';
 
 const MAX_TARGETS = 200;
 const MAX_LABEL = 120;
+const REMOTE_VERSION_TTL_MS = 30000;
+const REMOTE_VERSION_CONCURRENCY = 4;
 
 function object(value, name) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${name} must be an object`);
@@ -28,18 +31,27 @@ export function normalizeTarget(value) {
 
 /** Saved device settings and connection lifecycle. Only connection options are persisted. */
 export class SshService {
-  constructor({ targets, manager, configPath, readConfig = readSshConfig, localDshVersion, ...managerOptions }) {
+  constructor({ targets, manager, configPath, readConfig = readSshConfig, localDshVersion, remoteDshVersion, onDshUpgraded, remoteVersionTtlMs = REMOTE_VERSION_TTL_MS, ...managerOptions }) {
     this.table = targets;
     this.manager = manager ?? new ConnectionManager({ ...managerOptions, ...(configPath ? { configPath } : {}) });
     this.configPath = configPath;
     this.readConfig = readConfig;
     this.localDshVersion = localDshVersion;
+    this.remoteDshVersion = remoteDshVersion;
+    this.onDshUpgraded = onDshUpgraded;
+    this.remoteVersionTtlMs = remoteVersionTtlMs;
     this.targets = new Map();
     this.config = { path: configPath ?? '~/.ssh/config', hosts: [], warnings: [] };
     this.writeQueue = Promise.resolve();
     this.disposed = false;
     this.autoConnect = undefined;
     this.autoConnectFollow = undefined;
+    this.remoteVersions = new Map();
+    this.versionGeneration = new Map();
+    this.versionProbes = new Map();
+    this.versionQueue = [];
+    this.versionQueued = new Set();
+    this.versionActive = 0;
   }
 
   async initialize() {
@@ -47,22 +59,108 @@ export class SshService {
       const target = normalizeTarget({ ...object(value, 'Saved target'), id });
       this.targets.set(id, target);
     }
-    await this.refresh();
+    await this.reloadConfig();
     return this;
   }
 
+  async reloadConfig() {
+    this.config = await this.readConfig(this.configPath ? { configPath: this.configPath } : {});
+  }
+
   snapshot() {
+    const remoteDshVersions = {};
+    for (const target of this.targets.values()) {
+      const version = this.remoteVersionOf(target);
+      if (version) remoteDshVersions[target.id] = version;
+    }
     return {
       config: structuredClone(this.config),
       targets: [...this.targets.values()].map(value => ({ ...value })),
       connections: this.manager.list(),
       ...(this.autoConnect ? { autoConnect: this.autoConnect.status() } : {}),
+      localDshVersion: this.localVersionOf(),
+      remoteDshVersions,
     };
   }
 
   async refresh() {
-    this.config = await this.readConfig(this.configPath ? { configPath: this.configPath } : {});
+    await this.reloadConfig();
+    this.scheduleVersionProbes(true);
     return this.snapshot();
+  }
+
+  localVersionOf() {
+    const source = this.localDshVersion;
+    try {
+      const value = typeof source === 'function' ? source() : source;
+      return normalizeDshVersion(value);
+    } catch {
+      return null;
+    }
+  }
+
+  remoteVersionOf(target) {
+    const key = targetVersionKey(target);
+    const cached = this.remoteVersions.get(target.id);
+    if (cached && cached.key === key) return cached.version ?? this.fallbackRemoteVersion(target.id);
+    return this.fallbackRemoteVersion(target.id);
+  }
+
+  fallbackRemoteVersion(targetId) {
+    if (typeof this.remoteDshVersion !== 'function') return null;
+    try {
+      const value = this.remoteDshVersion(targetId);
+      return typeof value === 'string' && value ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Refresh remote DSH versions in the background so the settings list can align actions. */
+  scheduleVersionProbes(force = false) {
+    if (this.disposed || typeof this.manager?.probeDshVersion !== 'function') return;
+    const now = Date.now();
+    for (const target of this.targets.values()) {
+      if (this.versionProbes.has(target.id) || this.versionQueued.has(target.id)) continue;
+      const key = targetVersionKey(target);
+      const cached = this.remoteVersions.get(target.id);
+      if (!force && cached && cached.key === key && now - cached.checkedAt < this.remoteVersionTtlMs) continue;
+      this.versionQueued.add(target.id);
+      this.versionQueue.push({ id: target.id, key, target: { ...target }, generation: this.versionGeneration.get(target.id) ?? 0 });
+    }
+    this.drainVersionQueue();
+  }
+
+  drainVersionQueue() {
+    while (!this.disposed && this.versionActive < REMOTE_VERSION_CONCURRENCY && this.versionQueue.length) {
+      const job = this.versionQueue.shift();
+      this.versionQueued.delete(job.id);
+      if (this.versionProbes.has(job.id)) continue;
+      this.versionActive += 1;
+      const promise = Promise.resolve()
+        .then(() => this.manager.probeDshVersion(validateConnectOptions(job.target)))
+        .then(version => {
+          let normalized = null;
+          let failure = null;
+          try { if (typeof version === 'string' && version) normalized = normalizeDshVersion(version); } catch { failure = 'Invalid remote DSH version'; }
+          this.recordVersion(job, normalized, failure);
+        }, error => {
+          this.recordVersion(job, null, error instanceof Error ? error.message : String(error));
+        })
+        .finally(() => {
+          this.versionActive -= 1;
+          this.versionProbes.delete(job.id);
+          this.drainVersionQueue();
+        });
+      this.versionProbes.set(job.id, { key: job.key, promise });
+    }
+  }
+
+  recordVersion(job, version, error) {
+    const current = this.targets.get(job.id);
+    if (!current || targetVersionKey(current) !== job.key) return;
+    if ((this.versionGeneration.get(job.id) ?? 0) !== job.generation) return;
+    this.remoteVersions.set(job.id, { key: job.key, version, error, checkedAt: Date.now() });
   }
 
   serialize(operation) {
@@ -98,6 +196,8 @@ export class SshService {
         const live = this.connectionFor(id);
         const stopping = live && this.manager.disconnect(live.id);
         this.targets.delete(id);
+        this.remoteVersions.delete(id);
+        this.versionGeneration.delete(id);
         await stopping;
         return { removed: true };
       });
@@ -130,6 +230,18 @@ export class SshService {
       const source = this.localDshVersion;
       const version = typeof source === 'function' ? await source() : source;
       await this.manager.upgradeDsh(validateConnectOptions(target), version);
+      const upgradedIds = [id];
+      for (const other of this.targets.values()) {
+        if (other.id === id) continue;
+        if (other.host !== target.host || (other.dshPath ?? 'dsh') !== (target.dshPath ?? 'dsh')) continue;
+        upgradedIds.push(other.id);
+      }
+      for (const upgradedId of upgradedIds) {
+        const upgradedTarget = this.targets.get(upgradedId);
+        this.versionGeneration.set(upgradedId, (this.versionGeneration.get(upgradedId) ?? 0) + 1);
+        this.remoteVersions.set(upgradedId, { key: targetVersionKey(upgradedTarget), version, error: null, checkedAt: Date.now() });
+        try { await this.onDshUpgraded?.(upgradedId, version); } catch { /* the upgrade itself succeeded */ }
+      }
       const live = this.connectionFor(id);
       if (!live) return { upgraded: version };
       await this.manager.disconnect(live.id);
@@ -208,7 +320,13 @@ export class SshService {
   async dispose() {
     this.stopAutoConnect();
     this.disposed = true;
+    this.versionQueue.length = 0;
+    this.versionQueued.clear();
     await this.writeQueue;
     await this.manager.dispose();
   }
+}
+
+function targetVersionKey(target) {
+  return JSON.stringify([target.host, target.dshPath ?? 'dsh', target.profile ?? 'web', target.cwd ?? '']);
 }

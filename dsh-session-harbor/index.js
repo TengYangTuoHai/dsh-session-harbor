@@ -439,7 +439,17 @@ export async function apply(ctx) {
         } catch { /* fall back to the process version */ }
         return typeof process.env.DSH_CLIENT_VERSION === 'string' ? process.env.DSH_CLIENT_VERSION : null;
       };
-      ssh = new SshService({ targets: domain.table('targets'), localDshVersion });
+      ssh = new SshService({
+        targets: domain.table('targets'),
+        localDshVersion,
+        remoteDshVersion: targetId => remoteIndex.getTarget(targetId)?.release?.version ?? null,
+        onDshUpgraded: async (targetId, version) => {
+          const previous = remoteIndex.getTarget(targetId);
+          if (!previous) return;
+          remoteIndex.putTarget({ ...previous, release: { version, commit: previous.release?.commit ?? null } });
+          await remoteIndex.flush();
+        },
+      });
       await ssh.initialize();
       if (disposed || remoteClosed) return;
       // The saved device IDs distinguish live devices from obsolete mirrored IDs,

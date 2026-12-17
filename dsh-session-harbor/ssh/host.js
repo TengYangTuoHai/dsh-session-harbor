@@ -62,7 +62,14 @@ function publicTarget({ id, host, label, dshPath, profile, cwd }) {
   return { id, host, label, dshPath, profile, cwd };
 }
 
-function publicSnapshot({ config, targets, connections }) {
+function publicSnapshot({ config, targets, connections, localDshVersion, remoteDshVersions }) {
+  const versions = {};
+  if (remoteDshVersions && typeof remoteDshVersions === 'object' && !Array.isArray(remoteDshVersions)) {
+    for (const target of targets) {
+      const value = remoteDshVersions[target.id];
+      if (typeof value === 'string' && value) versions[target.id] = value;
+    }
+  }
   return {
     config: {
       hosts: config.hosts.map(({ alias, hostname, user }) => ({ alias, hostname, user })),
@@ -70,6 +77,8 @@ function publicSnapshot({ config, targets, connections }) {
     },
     targets: targets.map(publicTarget),
     connections: connections.map(publicConnection),
+    localDshVersion: typeof localDshVersion === 'string' && localDshVersion ? localDshVersion : null,
+    remoteDshVersions: versions,
   };
 }
 
