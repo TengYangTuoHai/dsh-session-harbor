@@ -12,7 +12,7 @@
 
 ## 可信官方模块与持久化
 
-`native-runtime-host.js` 读取远端结构化启动数据，按连接世代准备运行时描述。远端 release 与本机匹配时，Host 从本机载入可信官方 Client 资源。版本不匹配会报告错误。
+`native-runtime-host.js` 读取远端结构化启动数据，按连接世代准备运行时描述。远端 release 与本机匹配时，Host 从本机载入可信官方 Client 资源。SSH 连接在启动远端 DSH 前会把较旧的远端 DSH CLI 升级到本机 release；若仍不匹配（例如远端更新，或自动升级失败），错误会带上两端的版本号。
 
 描述与资源请求都带设备、连接和运行时身份。资源路由要求本机 owner，检查官方包身份、图依赖、包内 chunk、连接世代、MIME、UTF-8 和大小。代码的词法环境使用该设备的 `window/globalThis/localStorage/sessionStorage/document` facade，工厂注册进入该设备的模块表。
 

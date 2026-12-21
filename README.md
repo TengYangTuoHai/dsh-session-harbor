@@ -14,7 +14,7 @@ Manage local sessions and sessions on multiple SSH devices from one DeepSeek Har
 
 ## Install
 
-**Plugin v0.3.4** supports DeepSeek Harness `0.3.0-rc.1` and later `0.3.x` releases. Stay on plugin `0.2.13` for DeepSeek Harness `0.2.2`.
+**Plugin v0.3.5** supports DeepSeek Harness `0.3.0-rc.1` and later `0.3.x` releases. Stay on plugin `0.2.13` for DeepSeek Harness `0.2.2`.
 
 1. Open **Plugins** in the DSH sidebar and select **Add plugin**.
 2. Enter the package name under **Package name or address**, then select **Install**.
@@ -45,7 +45,7 @@ Select **Use native** at the bottom of the sidebar to switch back to the built-i
 2. Select **Add and connect**. The device's sessions appear in the sidebar once the connection is ready.
 3. Select an existing session to continue it. **New session** opens the DSH composer in the last available device and project used to start a session in this browser. You can change the selection above the composer.
 
-SSH uses your local OpenSSH configuration and SSH agent. **Opening a remote session requires the same DSH version on both devices.** Before the remote DSH starts, Session Harbor checks the SSH target's DSH profile. It installs the local plugin version if missing and upgrades older installations to that version. An equal or newer remote version is kept.
+SSH uses your local OpenSSH configuration and SSH agent. **Opening a remote session requires the same DSH version on both devices.** Before the remote DSH starts, Session Harbor checks the SSH target's DSH profile. It installs the local plugin version if missing and upgrades older installations to that version. An equal or newer remote version is kept. It also upgrades an older remote DSH CLI to the local release, so the native remote session view keeps working after DSH updates. Use **Upgrade DSH** on an SSH row to install the local release manually; failures appear on that row.
 
 On SSH devices that still use T3 Session Sidebar, the connection installs and selects Session Harbor before removing the old package. If the new installation fails, the old bundle remains selected. Existing session data carries over.
 
