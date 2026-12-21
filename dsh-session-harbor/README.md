@@ -19,7 +19,7 @@ Session Harbor brings local and SSH sessions into one workbench, grouped under P
 
 The earlier T3 Session Sidebar used a different package name. Uninstall it in DSH's plugin manager before installing Session Harbor. Existing sessions, pins, settled state, and SSH host settings carry over.
 
-Version `0.3.5` supports DSH `0.3.0-rc.1` and later `0.3.x` releases; keep plugin `0.2.13` if you stay on DSH `0.2.2`. The workbench initializes remote clients in the background for ready SSH connections and reuses them when switching sessions. The sidebar fills the space below the host navigation. The entire list scrolls when space is limited. An active remote session receives its own shortcuts while the local window handles the left sidebar.
+Version `0.3.6` supports DSH `0.3.0-rc.1` and later `0.3.x` releases; keep plugin `0.2.13` if you stay on DSH `0.2.2`. The workbench initializes remote clients in the background for ready SSH connections and reuses them when switching sessions. The sidebar fills the space below the host navigation. The entire list scrolls when space is limited. An active remote session receives its own shortcuts while the local window handles the left sidebar.
 
 At startup, the plugin connects to devices saved in **Settings → Session Harbor SSH**. Before starting each remote DSH process, it installs Session Harbor if missing and upgrades older versions to the local plugin version. An equal or newer remote version is kept. It also upgrades an older remote DSH CLI to the local release before starting it, so the native remote session view keeps working after DSH updates. For a remote T3 Session Sidebar installation, the connection selects Session Harbor after installing it, then removes the old package. Failed installation keeps the old bundle selected. The remote device needs Node.js and either pnpm or npm, and its registry must provide the local plugin version. SSH settings show installation failures while the connection continues. The native remote session view requires matching DSH versions on both devices; use **Upgrade DSH** on an SSH row to install the local release manually.
 
@@ -38,7 +38,7 @@ node tools/build-client.mjs --check
 node --test dsh-session-harbor/*.test.js
 ```
 
-The build generates `client.remote-runtime.js` in the package. Tests cover connection generations, protocol handling, authenticated resource routing, storage isolation, state merging, creation idempotency, navigation lifecycle, and shortcut ownership. The old jsdom row script is retired because it treated a remote click with no visible effect as a pass.
+The build generates `client.remote-runtime.js` in the package. Tests cover connection generations, protocol handling, authenticated resource routing, document portals, window facade bindings, storage isolation, state merging, creation idempotency, navigation lifecycle, and shortcut ownership. The old jsdom row script is retired because it treated a remote click with no visible effect as a pass.
 
 A probe on DSH `0.3.0-rc.1` confirmed the local sidebar groups and rows, the row action strip with the DSH context-menu button, the session context menu, the New Session device pickers, and the Session Harbor SSH settings section. Remote sessions need a device on the same DSH release, so that path still requires hands-on verification with a second machine.
 
