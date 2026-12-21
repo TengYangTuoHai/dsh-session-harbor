@@ -1129,7 +1129,7 @@ window.__ModuleLoader__.load({
         const loaded = await require.async('./client.remote-runtime.js');
         if (runtimeClosed) throw new Error('The device workspace has closed');
         pool = loaded.createDeviceRuntimePool({
-          context, React, platformRequire: require,
+          context, React, platformRequire: require, createPortal,
           describe: (targetId, { signal } = {}) => remoteCall('t3-remote/runtime', { targetId }, signal),
           onChooseDevice: chooseDeviceProject,
           startLastNewSession,

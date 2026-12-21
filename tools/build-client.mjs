@@ -7,7 +7,7 @@ const modules = [
   { file: 'remote-transport.js', name: 'transport', exports: ['createDeviceConnection'] },
   { file: 'device-realm.js', name: 'realm', exports: ['createDeviceRealm'] },
   { file: 'shortcuts-bridge.js', name: 'shortcuts', exports: ['createShortcutRouter'] },
-  { file: 'remote-runtime.js', name: 'runtime', exports: ['createDeviceRuntimePool', 'createDeferredNavigation', 'createRuntimeLayout', 'nativeRosterOf'] },
+  { file: 'remote-runtime.js', name: 'runtime', exports: ['createDeviceDocumentPortal', 'createDeviceRuntimePool', 'createDeferredNavigation', 'createRuntimeLayout', 'nativeRosterOf'] },
 ];
 const pieces = [];
 for (const module of modules) {

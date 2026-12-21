@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDeferredNavigation, createDeviceLocaleForm, createDeviceRuntimePool, createRuntimeLayout, importImmediateTier, nativeRosterOf } from './remote-runtime.js';
+import { createDeferredNavigation, createDeviceDocumentPortal, createDeviceLocaleForm, createDeviceRuntimePool, createRuntimeLayout, importImmediateTier, nativeRosterOf } from './remote-runtime.js';
 
 test('the embedded locale starts with the workbench language and tracks its changes', async () => {
   let current = { active: 'ja', revision: 1 };
@@ -436,4 +436,79 @@ test('native feature roster excludes the outer application but retains conversat
     '@deepseek-ai/dsh-client-ui-renderer', '@deepseek-ai/dsh-client-ui-chat',
     '@deepseek-ai/dsh-client-ui-approval', '@deepseek-ai/dsh-client-file-upload',
   ]);
+});
+
+test('embedded document portals mount overlays in the device portal layer and release them', () => {
+  const portalChildren = [];
+  const portalElement = {
+    append(node) { portalChildren.push(node); node.isConnected = true; },
+  };
+  const pageGlobal = { document: { createElement(tag) {
+    return {
+      tagName: tag.toUpperCase(), attributes: {}, style: {}, isConnected: false,
+      setAttribute(name, value) { this.attributes[name] = value; },
+      removeAttribute(name) { delete this.attributes[name]; },
+      remove() {
+        this.isConnected = false;
+        const index = portalChildren.indexOf(this);
+        if (index >= 0) portalChildren.splice(index, 1);
+      },
+    };
+  } } };
+  const listeners = [];
+  const realm = {
+    portalElement,
+    document: {
+      addEventListener(type, listener, capture) { listeners.push({ type, listener, capture }); },
+      removeEventListener(type, listener, capture) {
+        const index = listeners.findIndex(row => row.type === type && row.listener === listener && row.capture === capture);
+        if (index >= 0) listeners.splice(index, 1);
+      },
+    },
+  };
+  let state;
+  let stateInitialized = false;
+  const effects = [];
+  const React = {
+    Fragment: Symbol('Fragment'),
+    createElement(type, props, ...children) { return { type, props: props ?? {}, children }; },
+    useState(initial) {
+      if (!stateInitialized) { state = initial(); stateInitialized = true; }
+      return [state, value => { state = value; }];
+    },
+    useLayoutEffect(effect) { effects.push(effect); },
+  };
+  const portals = [];
+  const createPortal = (children, container) => {
+    portals.push({ children, container });
+    return { type: 'portal', children, container };
+  };
+  assert.throws(() => createDeviceDocumentPortal({ realm, React, pageGlobal }), /createPortal/);
+
+  const DeviceDocumentPortal = createDeviceDocumentPortal({ realm, React, createPortal, pageGlobal });
+  const keydown = [];
+  const tree = DeviceDocumentPortal({
+    children: 'menu',
+    onKeyDown: event => keydown.push(['bubble', event]),
+    onKeyDownCapture: event => keydown.push(['capture', event]),
+  });
+  const template = tree.children[0];
+  template.props.ref({ closest: () => ({ getAttribute: () => '@deepseek-ai/dsh-client-ui-model-selection' }) });
+  const cleanups = effects.map(effect => effect());
+
+  assert.equal(portalChildren.length, 1);
+  const [layer] = portalChildren;
+  assert.equal(layer.attributes['data-document-portal'], '');
+  assert.equal(layer.attributes['data-plugin'], '@deepseek-ai/dsh-client-ui-model-selection');
+  assert.equal(layer.style.display, 'contents');
+  assert.deepEqual(portals, [{ children: 'menu', container: layer }]);
+  assert.deepEqual(listeners.map(row => [row.type, row.capture]), [['keydown', true], ['keydown', false]]);
+  listeners[0].listener('capture-event');
+  listeners[1].listener('bubble-event');
+  assert.deepEqual(keydown, [['capture', 'capture-event'], ['bubble', 'bubble-event']]);
+
+  for (const cleanup of cleanups) cleanup?.();
+  assert.equal(listeners.length, 0);
+  assert.equal(portalChildren.length, 0);
+  assert.equal(layer.isConnected, false);
 });

@@ -471,7 +471,7 @@ const CHUNK = /^client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js$/;
 const STORE = '@deepseek-ai/dsh-client-store';
 const KEYBOARD_EVENTS = new Set(['keydown', 'keyup', 'keypress']);
 const INTERACTIONS = new Set(['keydown', 'keyup', 'keypress', 'paste', 'copy', 'cut', 'click', 'dblclick', 'contextmenu', 'mousedown', 'mouseup', 'mousemove', 'pointerdown', 'pointerup', 'pointermove']);
-const WINDOW_METHODS = new Set(['addEventListener', 'removeEventListener', 'dispatchEvent', 'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'matchMedia', 'postMessage', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval']);
+const WINDOW_METHODS = new Set(['addEventListener', 'removeEventListener', 'dispatchEvent', 'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback', 'getComputedStyle', 'matchMedia', 'getSelection', 'open', 'postMessage', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval']);
 const stripClient = value => value.endsWith('/client') ? value.slice(0, -7) : value;
 const aborted = () => new DOMException('Device realm disposed', 'AbortError');
 const isRecord = value => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -1505,12 +1505,64 @@ async function importImmediateTier(ids, importModule, message = 'device immediat
   }
 }
 
+/** A document portal scoped to one embedded device realm.
+ *
+ * Official Client code keeps fixed overlays (menus, tooltips, cards) outside
+ * the composer's stacking context by portaling them to `document.body`. The
+ * device `document` facade maps that body to the device's portal layer, and
+ * this portal gives the renderer's `useDocumentPortal` the same destination.
+ * Keeping overlays inside the conversation tree lets the composer's
+ * `will-change` containing block misplace them, while MenuSurface's own
+ * backing portal covers them from the device portal layer.
+ */
+function createDeviceDocumentPortal({ realm, React, createPortal, pageGlobal = globalThis }) {
+  if (typeof createPortal !== 'function') throw new TypeError('device document portal requires React DOM createPortal');
+  return function DeviceDocumentPortal({ children, onKeyDown, onKeyDownCapture }) {
+    const [layer] = React.useState(() => {
+      const wrapper = pageGlobal.document.createElement('div');
+      wrapper.setAttribute('data-document-portal', '');
+      wrapper.style.display = 'contents';
+      return wrapper;
+    });
+    // The device document facade filters document listeners to this realm and
+    // releases them when the realm closes.
+    React.useLayoutEffect(() => {
+      if (!onKeyDownCapture) return undefined;
+      const listen = event => onKeyDownCapture(event);
+      realm.document.addEventListener('keydown', listen, true);
+      return () => realm.document.removeEventListener('keydown', listen, true);
+    }, [onKeyDownCapture]);
+    React.useLayoutEffect(() => {
+      if (!onKeyDown) return undefined;
+      const listen = event => onKeyDown(event);
+      realm.document.addEventListener('keydown', listen, false);
+      return () => realm.document.removeEventListener('keydown', listen, false);
+    }, [onKeyDown]);
+    // The template precedes the portal, so this runs before the children's
+    // layout effects, as in the official DocumentPortal.
+    const anchor = source => {
+      if (source === null) return;
+      const owner = source.closest?.('[data-plugin]')?.getAttribute('data-plugin') ?? null;
+      if (owner === null) layer.removeAttribute('data-plugin');
+      else layer.setAttribute('data-plugin', owner);
+      if (!layer.isConnected && realm.portalElement) realm.portalElement.append(layer);
+    };
+    React.useLayoutEffect(() => {
+      if (!layer.isConnected && realm.portalElement) realm.portalElement.append(layer);
+      return () => { layer.remove(); };
+    }, [layer]);
+    return React.createElement(React.Fragment, null,
+      React.createElement('template', { ref: anchor }),
+      createPortal(children, layer));
+  };
+}
+
 /** Keeps the local application resident while native Client trees address devices. */
 function createDeviceRuntimePool({
   context, React, platformRequire, describe, onChooseDevice, installWorkspacePicker,
   installSessionOpenNotice, observeWorkspaceStarts, startLastNewSession,
   onStatusChange = () => {}, pageGlobal = globalThis, fetch: suppliedFetch,
-  loadScript: suppliedScriptLoader, buildRuntime: suppliedBuilder,
+  loadScript: suppliedScriptLoader, buildRuntime: suppliedBuilder, createPortal: suppliedCreatePortal,
 }) {
   const h = React?.createElement;
   const state = observable({ active: null, phase: 'idle', error: null, revision: 0 });
@@ -1523,6 +1575,9 @@ function createDeviceRuntimePool({
   pageGlobal.__T3_DEVICE_REALMS__ = registry;
   const pageFetch = suppliedFetch ?? ((input, init) => pageGlobal.fetch(input, { ...init, credentials: 'same-origin' }));
   const loadScript = suppliedScriptLoader ?? defaultScriptLoader(pageGlobal);
+  const createPortal = suppliedCreatePortal ?? (() => {
+    try { return platformRequire?.('react-dom')?.createPortal; } catch { return undefined; }
+  })();
   let stopped = false;
   let navigation = 0;
   let nativePlatform;
@@ -1617,22 +1672,6 @@ function createDeviceRuntimePool({
     });
   }
 
-  function deviceDocumentPortal({ children, onKeyDown, onKeyDownCapture }) {
-    React.useLayoutEffect(() => {
-      if (!onKeyDownCapture) return undefined;
-      const listen = event => onKeyDownCapture(event);
-      pageGlobal.document.addEventListener('keydown', listen, true);
-      return () => pageGlobal.document.removeEventListener('keydown', listen, true);
-    }, [onKeyDownCapture]);
-    React.useLayoutEffect(() => {
-      if (!onKeyDown) return undefined;
-      const listen = event => onKeyDown(event);
-      pageGlobal.document.addEventListener('keydown', listen, false);
-      return () => pageGlobal.document.removeEventListener('keydown', listen, false);
-    }, [onKeyDown]);
-    return React.createElement(React.Fragment, null, children);
-  }
-  function useDocumentPortal() { return deviceDocumentPortal; }
   function useDocumentViewport() {
     const root = pageGlobal.document.documentElement;
     return { width: root.clientWidth, height: root.clientHeight };
@@ -1640,6 +1679,9 @@ function createDeviceRuntimePool({
 
   function installEmbeddedRoot(instance) {
     const device = instance.ctx;
+    const realm = instance.realm;
+    const DeviceDocumentPortal = createDeviceDocumentPortal({ realm, React, createPortal, pageGlobal });
+    function useDocumentPortal() { return DeviceDocumentPortal; }
     const layout = createRuntimeLayout({
       sidebar: context.layout,
       storage: instance.realm.localStorage,
@@ -2037,7 +2079,7 @@ function createDeviceRuntimePool({
   };
 }
 
-return { createDeviceRuntimePool, createDeferredNavigation, createRuntimeLayout, nativeRosterOf };
+return { createDeviceDocumentPortal, createDeviceRuntimePool, createDeferredNavigation, createRuntimeLayout, nativeRosterOf };
 })();
 return runtime;
   }
