@@ -33,7 +33,20 @@ export function normalizeTarget(value) {
 export class SshService {
   constructor({ targets, manager, configPath, readConfig = readSshConfig, localDshVersion, remoteDshVersion, onDshUpgraded, remoteVersionTtlMs = REMOTE_VERSION_TTL_MS, ...managerOptions }) {
     this.table = targets;
-    this.manager = manager ?? new ConnectionManager({ ...managerOptions, ...(configPath ? { configPath } : {}) });
+    const onDshAligned = async (settings, version) => {
+      for (const target of this.targets.values()) {
+        if (target.host !== settings.host || (target.dshPath ?? 'dsh') !== (settings.dshPath ?? 'dsh')) continue;
+        this.versionGeneration.set(target.id, (this.versionGeneration.get(target.id) ?? 0) + 1);
+        this.remoteVersions.set(target.id, { key: targetVersionKey(target), version, error: null, checkedAt: Date.now() });
+        try { await this.onDshUpgraded?.(target.id, version); } catch { /* the upgrade itself succeeded */ }
+      }
+    };
+    this.manager = manager ?? new ConnectionManager({
+      ...managerOptions,
+      ...(configPath ? { configPath } : {}),
+      ...(localDshVersion === undefined ? {} : { localDshVersion }),
+      onDshAligned,
+    });
     this.configPath = configPath;
     this.readConfig = readConfig;
     this.localDshVersion = localDshVersion;

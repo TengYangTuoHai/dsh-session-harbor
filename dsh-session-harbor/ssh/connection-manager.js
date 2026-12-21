@@ -4,13 +4,14 @@ import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { pluginName, pluginVersion, pluginSyncScript } from './plugin-sync.js';
-import { DSH_UPGRADE_COMPLETE, dshUpgradeCommand, dshVersionCommand, parseDshVersion } from './dsh-upgrade.js';
+import { pluginName, pluginVersion, pluginSyncScript, compareVersions } from './plugin-sync.js';
+import { DSH_UPGRADE_COMPLETE, dshUpgradeCommand, dshVersionCommand, normalizeDshVersion, parseDshVersion } from './dsh-upgrade.js';
 
 const CONTROL = /[\x00-\x1f\x7f]/;
 const MAX_LINE_BYTES = 16384;
 const DSH_UPGRADE_TIMEOUT_MS = 300000;
 const DSH_VERSION_TIMEOUT_MS = 20000;
+const DSH_ALIGN_RETRY_MS = 5 * 60 * 1000;
 const PLUGIN_SYNC_TIMEOUT_MS = 150000;
 const PLUGIN_SYNC_START = 'session-harbor ssh: checking plugin';
 const PLUGIN_SYNC_READY = 'session-harbor ssh: plugin check complete';
@@ -34,7 +35,7 @@ export function validateConnectOptions(options = {}) {
 
 export class ConnectionManager {
   constructor({
-    sshPath = 'ssh', configPath, startupTimeoutMs = 45000,
+    sshPath = 'ssh', configPath, startupTimeoutMs = 45000, localDshVersion, onDshAligned,
     spawn = nativeSpawn, fetch = globalThis.fetch, allocatePort = freeLoopbackPort,
     healthIntervalMs = 150, healthRequestTimeoutMs = 1500, killGraceMs = 2000,
     maxConnections = 20, maxHistory = 100, maxLogLines = 80,
@@ -44,11 +45,12 @@ export class ConnectionManager {
     for (const [name, value] of Object.entries({ startupTimeoutMs, healthIntervalMs, healthRequestTimeoutMs, killGraceMs, maxConnections, maxHistory, maxLogLines })) {
       if (!Number.isSafeInteger(value) || value < 1) throw new TypeError(`${name} must be a positive safe integer.`);
     }
-    this.options = { sshPath, configPath: configPath === undefined ? undefined : resolve(configPath === '~' ? homedir() : configPath.startsWith('~/') ? join(homedir(), configPath.slice(2)) : configPath), startupTimeoutMs, spawn, fetch, allocatePort, healthIntervalMs, healthRequestTimeoutMs, killGraceMs, maxConnections, maxHistory, maxLogLines };
+    this.options = { sshPath, configPath: configPath === undefined ? undefined : resolve(configPath === '~' ? homedir() : configPath.startsWith('~/') ? join(homedir(), configPath.slice(2)) : configPath), startupTimeoutMs, localDshVersion, onDshAligned, spawn, fetch, allocatePort, healthIntervalMs, healthRequestTimeoutMs, killGraceMs, maxConnections, maxHistory, maxLogLines };
     this.records = new Map();
     this.probes = new Set();
     this.listeners = new Set();
     this.disposed = false;
+    this.dshAlignFailures = new Map();
   }
 
   list() { return [...this.records.values()].map(record => this._public(record)); }
@@ -203,6 +205,9 @@ export class ConnectionManager {
     state.localPort = await this.options.allocatePort(record.controller.signal);
     this._assertActive(record);
     if (!validPort(state.localPort)) throw new Error('Could not allocate a local loopback port.');
+    await this._alignDshVersion(record);
+    this._assertActive(record);
+    this._armTimeout(record);
     this._phase(record, 'starting');
     this._log(record, 'Starting remote DSH through OpenSSH.');
     const args = [...this._sshOptions(), '--', settings.host, remoteCommand(settings, state.localPort)];
@@ -222,6 +227,55 @@ export class ConnectionManager {
     this._log(record, 'Remote DSH is ready through the local SSH tunnel.');
     this._emit(record);
     record.connected.resolve(this._public(record));
+  }
+
+  /**
+   * Keep the remote DSH release aligned with the local one before starting it.
+   * A newer remote release is kept; an older one is upgraded once per local
+   * version. Failures are logged and the connection continues with the old
+   * release so the sidebar mirror can still work.
+   */
+  async _alignDshVersion(record) {
+    const source = this.options.localDshVersion;
+    if (source === undefined) return;
+    let wanted;
+    try {
+      wanted = normalizeDshVersion(typeof source === 'function' ? await source() : source);
+    } catch {
+      return;
+    }
+    const { settings } = record;
+    const key = `${settings.host}|${settings.dshPath}|${wanted}`;
+    const failedAt = this.dshAlignFailures.get(key);
+    if (failedAt !== undefined && Date.now() - failedAt < DSH_ALIGN_RETRY_MS) return;
+    let current;
+    try {
+      current = await this.probeDshVersion(settings);
+    } catch (error) {
+      this._assertActive(record);
+      this._log(record, `Remote DSH version check failed: ${String(error?.message ?? error)}`);
+      return;
+    }
+    this._assertActive(record);
+    if (current === wanted) return;
+    let order;
+    try { order = compareVersions(current, wanted); } catch { return; }
+    if (order >= 0) {
+      this._log(record, `Remote DSH ${current} is not older than the local ${wanted}; keeping it.`);
+      return;
+    }
+    this._phase(record, 'upgrading-dsh');
+    this._log(record, `Upgrading remote DSH ${current} to the local ${wanted}.`);
+    this._armTimeout(record, DSH_UPGRADE_TIMEOUT_MS + this.options.startupTimeoutMs, 'Remote DSH upgrade');
+    try {
+      await this.upgradeDsh(settings, wanted);
+      this.dshAlignFailures.delete(key);
+      this._log(record, `Remote DSH upgraded to ${wanted}.`);
+      try { await this.options.onDshAligned?.(settings, wanted); } catch { /* diagnostics only */ }
+    } catch (error) {
+      this.dshAlignFailures.set(key, Date.now());
+      this._log(record, `Remote DSH upgrade to ${wanted} failed: ${String(error?.message ?? error).slice(0, 500)}`);
+    }
   }
 
   _sshOptions() {

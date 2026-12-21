@@ -18,7 +18,16 @@ const args = process.argv.slice(2);
 const [command] = args;
 const env = process.env;
 const trace = value => appendFileSync(env.HARBOR_TEST_TRACE, JSON.stringify(value) + '\\n');
-if (command === 'plugin') {
+const versionFile = env.HARBOR_TEST_DSH_VERSION_FILE;
+let reportedVersion = env.HARBOR_TEST_DSH_VERSION ?? '0.2.2-rc.5';
+if (versionFile) {
+  try { reportedVersion = readFileSync(versionFile, 'utf8').trim() || reportedVersion; } catch {}
+}
+if (command === '--version') {
+  trace(['version']);
+  process.stdout.write(reportedVersion + '\\n');
+  process.exit(0);
+} else if (command === 'plugin') {
   assert.deepEqual(args.slice(0, 6), ['plugin', '--profile', env.HARBOR_TEST_PROFILE, 'exec', 'node', '-e']);
   assert.equal(env.PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN, 'false');
   assert.equal(env.npm_config_verify_deps_before_run, 'false');
@@ -73,7 +82,7 @@ if (command === 'plugin') {
 
 const legacyName = '@local/dsh-t3-session-sidebar';
 
-async function fixture(t, { installed, legacy, fail = false, compatibilityFailure = false, failRemove = false, recordedStore = null }) {
+async function fixture(t, { installed, legacy, fail = false, compatibilityFailure = false, failRemove = false, recordedStore = null, localDshVersion, dshVersion, upgradeNpm = false, failUpgradeNpm = false, home }) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'harbor-ssh-')));
   const path = join(root, "dsh's executable");
   const cwd = await mkdir(join(root, "device's workspace"), { recursive: true });
@@ -99,15 +108,37 @@ async function fixture(t, { installed, legacy, fail = false, compatibilityFailur
   }
   await writeFile(manifestPath, JSON.stringify(manifest));
   await writeFile(path, fakeDsh, { mode: 0o700 });
+  let fakeNpmDir = '';
+  let versionFile = '';
+  if (dshVersion !== undefined || localDshVersion !== undefined || upgradeNpm) {
+    versionFile = join(root, 'dsh-version');
+    await writeFile(versionFile, dshVersion ?? localDshVersion ?? '0.2.2-rc.5');
+  }
+  if (upgradeNpm) {
+    fakeNpmDir = join(root, 'fake-npm');
+    await mkdir(fakeNpmDir, { recursive: true });
+    const npmScript = failUpgradeNpm
+      ? `#!/bin/sh
+echo "fake npm: registry unavailable" >&2
+exit 1
+`
+      : `#!/bin/sh
+case "$3" in *@*) printf '%s\\n' "\${3##*@}" > "$HARBOR_TEST_DSH_VERSION_FILE" ;; esac
+`;
+    await writeFile(join(fakeNpmDir, 'npm'), npmScript, { mode: 0o700 });
+  }
   const manager = new ConnectionManager({
     allocatePort: async () => 43210,
+    ...(localDshVersion === undefined ? {} : { localDshVersion }),
     spawn: (_file, args, options) => args.includes('-N')
       ? spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options)
       : spawn('/bin/sh', ['-c', args.at(-1)], { ...options, env: {
-        ...process.env, SHELL: '/bin/sh', HARBOR_TEST_PROFILE: profile, HARBOR_TEST_CWD: cwd,
+        ...process.env, ...(home ? { HOME: home } : {}), SHELL: '/bin/sh', HARBOR_TEST_PROFILE: profile, HARBOR_TEST_CWD: cwd,
         HARBOR_TEST_PROFILE_DIR: profileDir, HARBOR_TEST_TRACE: trace,
         HARBOR_TEST_FAIL_ADD: String(Number(fail)), HARBOR_TEST_FAIL_REMOVE: String(Number(failRemove)),
         HARBOR_TEST_COMPAT_FAILURE: String(Number(compatibilityFailure)), HARBOR_TEST_STORE: store,
+        PATH: fakeNpmDir ? `${fakeNpmDir}:${process.env.PATH}` : process.env.PATH,
+        ...(versionFile ? { HARBOR_TEST_DSH_VERSION_FILE: versionFile } : {}),
       } }),
     fetch: async () => new Response(null, {
       status: 303, headers: { location: './', 'set-cookie': ['dsh-auth-fixture', 'test; HttpOnly'].join('=') },
@@ -167,6 +198,37 @@ test('a newer legacy package remains selected when the replacement would be olde
   const { events, manifest } = await fixture(t, { legacy: '9999.0.0' });
   assert.deepEqual(events, [['start']]);
   assert.deepEqual(manifest.dsh.profile.bundles, ['base', legacyName, 'web']);
+});
+
+test('SSH upgrades an older remote DSH before starting the host', async t => {
+  const { events, connection } = await fixture(t, {
+    installed: pluginVersion, localDshVersion: '0.3.0-rc.4', dshVersion: '0.3.0-rc.3', upgradeNpm: true,
+  });
+  assert.equal(connection.status, 'connected');
+  assert.deepEqual(events, [['version'], ['version'], ['version'], ['start']]);
+});
+
+test('SSH keeps an equal or newer remote DSH release', async t => {
+  const equal = await fixture(t, {
+    installed: pluginVersion, localDshVersion: '0.3.0-rc.4', dshVersion: '0.3.0-rc.4',
+  });
+  assert.deepEqual(equal.events, [['version'], ['start']]);
+  const newer = await fixture(t, {
+    installed: pluginVersion, localDshVersion: '0.3.0-rc.4', dshVersion: '0.3.0',
+  });
+  assert.deepEqual(newer.events, [['version'], ['start']]);
+});
+
+test('a failed remote DSH upgrade still starts the existing release', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'harbor-home-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const { events, connection, manager } = await fixture(t, {
+    installed: pluginVersion, localDshVersion: '0.3.0-rc.4', dshVersion: '0.3.0-rc.3',
+    upgradeNpm: true, failUpgradeNpm: true, home,
+  });
+  assert.equal(connection.status, 'connected');
+  assert.deepEqual(events, [['version'], ['version'], ['start']]);
+  assert.ok(manager.get(connection.id).logs.some(line => line.includes('Remote DSH upgrade to 0.3.0-rc.4 failed')));
 });
 
 test('a plugin install failure leaves the SSH connection usable and surfaces the warning', async t => {

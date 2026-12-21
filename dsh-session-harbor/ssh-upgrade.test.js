@@ -17,6 +17,7 @@ test('the remote DSH upgrade script verifies the result and tries nvm npm fallba
   assert.match(script, /"\$dsh_bin" --version/);
   assert.match(script, /npm_bin=\$\(command -v npm/);
   assert.match(script, /\.nvm\/versions\/node\/\*\/bin\/npm/);
+  assert.match(script, /PATH="\$npm_dir:\$PATH" "\$npm_bin" install -g/);
   const command = dshUpgradeCommand('0.3.0-rc.3');
   assert.ok(command.startsWith('"\${SHELL:-/bin/sh}" -lc '));
   assert.ok(command.includes('wanted='));

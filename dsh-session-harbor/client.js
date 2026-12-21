@@ -2911,7 +2911,9 @@ window.__ModuleLoader__.load({
           const upgrading = busy === 'upgrade-dsh' && busyTargetId === target?.id;
           const details = [address !== name && address, profile !== 'web' && profile, cwd, dshPath !== 'dsh' && dshPath, remoteDshVersion && 'DSH ' + remoteDshVersion].filter(Boolean).join(' · ');
           const status = connection?.status || 'disconnected';
-          const statusLabel = connection?.phase === 'syncing-plugin' ? t('checkingPlugin') : t(status);
+          const statusLabel = connection?.phase === 'syncing-plugin' ? t('checkingPlugin')
+            : connection?.phase === 'upgrading-dsh' ? t('upgrading')
+            : t(status);
           const pluginWarning = connection?.pluginSyncFailedVersion
             ? errorWithDetail(t('pluginSyncFailed', { version: connection.pluginSyncFailedVersion }), connection.pluginSyncErrorCode)
             : '';

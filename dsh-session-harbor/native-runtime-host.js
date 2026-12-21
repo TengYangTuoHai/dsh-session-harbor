@@ -203,7 +203,7 @@ export function createNativeRuntimeBroker({ ssh, bridge, webServer, connection }
     live(targetId, state.id);
     const remote = graphOf(remoteGlobals.__DSH_BOOT__);
     if (!sameRelease(trustedLocal.release, remote.release)) {
-      throw failure('unsupported-release', 'The remote DSH release must match the local DSH release.');
+      throw failure('unsupported-release', `The remote DSH release (${remote.release.version}) must match the local DSH release (${trustedLocal.release.version}).`);
     }
     const graph = selectGraph(trustedLocal, remote);
     const description = bridge.describe(state.id);

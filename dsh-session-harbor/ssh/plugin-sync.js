@@ -4,7 +4,7 @@ export const { name: pluginName, version: pluginVersion } = JSON.parse(
   readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
 );
 
-function compareVersions(left, right) {
+export function compareVersions(left, right) {
   function parse(version) {
     const match = typeof version === 'string'
       && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\da-z-]+(?:\.[\da-z-]+)*))?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?$/i.exec(version);

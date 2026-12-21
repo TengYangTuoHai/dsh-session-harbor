@@ -34,7 +34,8 @@ function dshExecutable(dshPath) {
 /**
  * Build the remote POSIX login-shell script that upgrades the global DSH CLI.
  * The script prefers the login shell's npm, then the npm installed with the nvm
- * runtime that frequently owns dsh, and verifies the resulting dsh --version.
+ * runtime that frequently owns dsh (with that runtime's node first on PATH so
+ * npm uses its own prefix), and verifies the resulting dsh --version.
  * @param {string} version - the local DSH release version to install.
  * @param {string} [dshPath] - the remote DSH executable from the saved target.
  * @returns {string} the shell script.
@@ -58,8 +59,9 @@ export function dshUpgradeScript(version, dshPath = 'dsh') {
     'attempt() {',
     '  npm_bin=$1',
     '  if [ ! -x "$npm_bin" ]; then return 1; fi',
+    '  npm_dir=${npm_bin%/*}',
     '  echo "session-harbor: installing @deepseek-ai/dsh@$wanted with $npm_bin"',
-    '  if "$npm_bin" install -g "@deepseek-ai/dsh@$wanted" --no-audit --no-fund; then',
+    '  if PATH="$npm_dir:$PATH" "$npm_bin" install -g "@deepseek-ai/dsh@$wanted" --no-audit --no-fund; then',
     '    now=$("$dsh_bin" --version 2>/dev/null || true)',
     '    if [ "$now" = "$wanted" ]; then return 0; fi',
     '    echo "session-harbor: npm finished but dsh reports $now" >&2',
