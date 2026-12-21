@@ -4,7 +4,7 @@ const CHUNK = /^client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js$/;
 const STORE = '@deepseek-ai/dsh-client-store';
 const KEYBOARD_EVENTS = new Set(['keydown', 'keyup', 'keypress']);
 const INTERACTIONS = new Set(['keydown', 'keyup', 'keypress', 'paste', 'copy', 'cut', 'click', 'dblclick', 'contextmenu', 'mousedown', 'mouseup', 'mousemove', 'pointerdown', 'pointerup', 'pointermove']);
-const WINDOW_METHODS = new Set(['addEventListener', 'removeEventListener', 'dispatchEvent', 'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'matchMedia', 'postMessage', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval']);
+const WINDOW_METHODS = new Set(['addEventListener', 'removeEventListener', 'dispatchEvent', 'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback', 'getComputedStyle', 'matchMedia', 'getSelection', 'open', 'postMessage', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval']);
 const stripClient = value => value.endsWith('/client') ? value.slice(0, -7) : value;
 const aborted = () => new DOMException('Device realm disposed', 'AbortError');
 const isRecord = value => typeof value === 'object' && value !== null && !Array.isArray(value);

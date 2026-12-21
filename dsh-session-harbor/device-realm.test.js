@@ -144,6 +144,22 @@ test('same session ids on two devices get private factories, globals and persist
   assert.equal(pageGlobal.localStorage.getItem('dsh.sessions.current'), 'local-session');
 });
 
+test('window facade binds native selection, popup and idle methods to the page window', async t => {
+  const pageGlobal = {
+    localStorage: backingStorage(), sessionStorage: backingStorage(),
+    getSelection() { assert.equal(this, pageGlobal); return { text: 'selection' }; },
+    open(url) { assert.equal(this, pageGlobal); return { url }; },
+    requestIdleCallback(callback) { assert.equal(this, pageGlobal); return callback({ didTimeout: false, timeRemaining: () => 1 }); },
+    cancelIdleCallback(handle) { assert.equal(this, pageGlobal); return handle; },
+  };
+  const { realm } = fixture({ pageGlobal, scripts: { [`${A}/client.js`]: () => ({}) } });
+  t.after(() => realm.dispose());
+  assert.deepEqual(realm.window.getSelection(), { text: 'selection' });
+  assert.deepEqual(realm.window.open('https://example.test/'), { url: 'https://example.test/' });
+  assert.equal(realm.window.requestIdleCallback(() => 'idle'), 'idle');
+  assert.equal(realm.window.cancelIdleCallback('handle'), 'handle');
+});
+
 test('platform store facade prefixes real persistence using exactly the direct-storage namespace', async t => {
   const pageGlobal = { localStorage: backingStorage(), sessionStorage: backingStorage() };
   const calls = [];
