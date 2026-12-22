@@ -19,7 +19,7 @@ window.__ModuleLoader__.load({
         sessions: 'Sessions',
         viewOptions: 'View options', addWorkspace: 'Add workspace',
         pinned: 'Pinned', active: 'Active', working: 'Working', settled: 'Settled',
-        pin: 'Pin', unpin: 'Unpin', settle: 'Settle', unsettle: 'Unsettle', untitled: 'Untitled session',
+        pin: 'Pin', unpin: 'Unpin', settle: 'Settle', settleAll: 'Mark all as settled', unsettle: 'Unsettle', untitled: 'Untitled session',
         empty: 'No sessions', loading: 'Loading sessions…', syncing: 'Session placement unavailable. Retrying…',
         actionFailed: 'Action failed. Check the current state and retry.', openFailed: 'Could not open session.',
         sessionInUse: 'This session is in use in another window or terminal. Close it there and retry.',
@@ -63,6 +63,7 @@ window.__ModuleLoader__.load({
         pin: 'ピン留め',
         unpin: 'ピン留めを解除',
         settle: '完了にする',
+        settleAll: 'すべて完了にする',
         unsettle: 'アクティブに戻す',
         untitled: '無題のセッション',
         empty: 'セッションはありません',
@@ -159,6 +160,7 @@ window.__ModuleLoader__.load({
         pin: 'Fijar',
         unpin: 'Desfijar',
         settle: 'Marcar como completada',
+        settleAll: 'Marcar todas como completadas',
         unsettle: 'Reactivar',
         untitled: 'Sesión sin título',
         empty: 'No hay sesiones',
@@ -255,6 +257,7 @@ window.__ModuleLoader__.load({
         pin: 'Épingler',
         unpin: 'Désépingler',
         settle: 'Marquer comme terminée',
+        settleAll: 'Tout marquer comme terminé',
         unsettle: 'Réactiver',
         untitled: 'Session sans titre',
         empty: 'Aucune session',
@@ -351,6 +354,7 @@ window.__ModuleLoader__.load({
         pin: 'Anheften',
         unpin: 'Lösen',
         settle: 'Als abgeschlossen markieren',
+        settleAll: 'Alle als abgeschlossen markieren',
         unsettle: 'Reaktivieren',
         untitled: 'Sitzung ohne Titel',
         empty: 'Keine Sitzungen',
@@ -447,6 +451,7 @@ window.__ModuleLoader__.load({
         pin: 'Закрепить',
         unpin: 'Открепить',
         settle: 'Отметить как завершённый',
+        settleAll: 'Отметить все как завершённые',
         unsettle: 'Активировать снова',
         untitled: 'Сеанс без названия',
         empty: 'Нет сеансов',
@@ -543,6 +548,7 @@ window.__ModuleLoader__.load({
         pin: 'Fixar',
         unpin: 'Desafixar',
         settle: 'Marcar como concluída',
+        settleAll: 'Marcar todas como concluídas',
         unsettle: 'Reativar',
         untitled: 'Sessão sem título',
         empty: 'Nenhuma sessão',
@@ -630,7 +636,7 @@ window.__ModuleLoader__.load({
         sessions: '会话',
         viewOptions: '视图选项', addWorkspace: '添加工作区',
         pinned: '已置顶', active: '活跃', working: '工作中', settled: '已完成',
-        pin: '置顶', unpin: '取消置顶', settle: '完成', unsettle: '重新激活', untitled: '未命名会话',
+        pin: '置顶', unpin: '取消置顶', settle: '完成', settleAll: '全部标记为完成', unsettle: '重新激活', untitled: '未命名会话',
         empty: '暂无会话', loading: '正在加载会话…', syncing: '无法同步会话状态，正在重试…',
         actionFailed: '操作失败，请检查当前状态后重试。', openFailed: '无法打开会话。',
         sessionInUse: '此会话正在其他窗口或终端中使用。关闭后可重试。',
@@ -691,7 +697,10 @@ window.__ModuleLoader__.load({
         .t3-group[data-group=working]{max-height:none}
         .t3-rows{overflow:visible;scrollbar-gutter:auto}
       }
+      .t3-group-head{display:flex;align-items:center;gap:2px;min-width:0}
       .t3-heading{display:flex;flex:none;min-height:26px;width:100%;align-items:center;gap:6px;text-align:left;color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:600}
+      .t3-group-head>.t3-heading{flex:1 1 auto;width:auto;min-width:0}
+      .t3-settle-all{flex:none}
       .t3-count{flex:none;margin-left:auto;font-weight:400;color:var(--dsw-alias-label-caption)}
       .t3-waiting{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:400;color:var(--dsw-alias-label-secondary)}
       .t3-message{padding:8px 12px;color:var(--dsw-alias-label-secondary);font-size:12px}
@@ -2008,6 +2017,8 @@ window.__ModuleLoader__.load({
       const [uiError, setUiError] = React.useState('');
       const [collapsed, setCollapsed] = React.useState(() => ({ ...DEFAULT_COLLAPSED }));
       const [pending, setPending] = React.useState({});
+      const [settlingActive, setSettlingActive] = React.useState(false);
+      const settlingActiveRef = React.useRef(false);
       const [workingIds, setWorkingIds] = React.useState(() => new Set());
       const workingRef = React.useRef(new Map());
       React.useEffect(() => {
@@ -2250,6 +2261,64 @@ window.__ModuleLoader__.load({
       // machine's own last activity rather than dropping to the bottom of the shelf.
       groups.settled.sort((a, b) => (b.placement?.settledAt || activity(b)) - (a.placement?.settledAt || activity(a)));
       const visibleGroups = GROUPS.filter(group => group !== 'pinned' || groups.pinned.length > 0);
+      const settleAllTargets = groups.active.filter(row => {
+        if (pending[row.id]) return false;
+        if (row.remote) {
+          return canManageDevice(row.remote.targetId)
+            && Number.isInteger(mirrorContract)
+            && row.machine.pluginContract === mirrorContract;
+        }
+        return !syncError && !!snapshot;
+      });
+      const settleAllActive = async () => {
+        if (settlingActiveRef.current) return;
+        const targets = settleAllTargets.filter(row => !pending[row.id]);
+        if (!targets.length) return;
+        settlingActiveRef.current = true;
+        setSettlingActive(true);
+        setActionError(false);
+        const controller = new AbortController();
+        operations.current.add(controller);
+        setPending(value => {
+          const next = { ...value };
+          for (const row of targets) next[row.id] = true;
+          return next;
+        });
+        let failed = false;
+        try {
+          await Promise.all(targets.map(async row => {
+            try {
+              if (row.remote) {
+                requireRemoteReady(row.remote.targetId);
+                unwrap(await context.connection.rpc.call('/api', 't3-remote/action', {
+                  targetId: row.remote.targetId, sessionId: row.remote.sessionId, action: 'settle',
+                }, controller.signal));
+              } else {
+                unwrap(await context.connection.rpc.call('/api', 't3-session-sidebar/action', {
+                  action: 'settle', sessionId: row.id,
+                }, controller.signal));
+              }
+            } catch {
+              if (!controller.signal.aborted) failed = true;
+            }
+          }));
+          if (targets.some(row => row.remote)) refreshMirror();
+        } finally {
+          operations.current.delete(controller);
+          settlingActiveRef.current = false;
+          if (alive.current) {
+            if (failed) setActionError(true);
+            setPending(value => {
+              const next = { ...value };
+              for (const row of targets) delete next[row.id];
+              return next;
+            });
+            setSettlingActive(false);
+            // Both success and failure can have changed durable state.
+            pollRef.current?.abort();
+          }
+        }
+      };
       const sectionId = React.useId();
       if (!wide) return h('div', { className: 't3-sidebar' }, h('style', null, css), h('button', { className: 't3-btn', type: 'button', title: t('expand'), 'aria-label': t('expand'), onClick: expandSidebar }, '☰'));
       return h('div', { className: 't3-sidebar', ref: rootRef, 'data-expanded': true }, h('style', null, css),
@@ -2263,10 +2332,17 @@ window.__ModuleLoader__.load({
         h('div', { className: 't3-list-frame' }, h('div', { className: 't3-list' }, visibleGroups.map(group => h('section', {
           className: 't3-group', key: group, 'data-group': group, 'data-has-rows': !collapsed[group] && groups[group].length > 0,
         },
-          h('button', { className: 't3-btn t3-heading', type: 'button', 'aria-expanded': !collapsed[group], 'aria-controls': `${sectionId}-${group}`, onClick: () => setCollapsed(value => ({ ...value, [group]: !value[group] })) },
-            h('span', { 'aria-hidden': true }, collapsed[group] ? '▸' : '▾'), t(group),
-            group === 'active' && activeWaiting > 0 && h('span', { className: 't3-waiting' }, t('waitingCount').replace('{n}', activeWaiting)),
-            h('span', { className: 't3-count' }, String(groups[group].length))),
+          h('div', { className: 't3-group-head' },
+            h('button', { className: 't3-btn t3-heading', type: 'button', 'aria-expanded': !collapsed[group], 'aria-controls': `${sectionId}-${group}`, onClick: () => setCollapsed(value => ({ ...value, [group]: !value[group] })) },
+              h('span', { 'aria-hidden': true }, collapsed[group] ? '▸' : '▾'), t(group),
+              group === 'active' && activeWaiting > 0 && h('span', { className: 't3-waiting' }, t('waitingCount').replace('{n}', activeWaiting)),
+              h('span', { className: 't3-count' }, String(groups[group].length))),
+            group === 'active' && groups.active.length > 0 && h('button', {
+              className: 't3-icon-button t3-settle-all', type: 'button',
+              disabled: settlingActive || settleAllTargets.length === 0,
+              title: t('settleAll'), 'aria-label': t('settleAll'),
+              onClick: event => { event.stopPropagation(); void settleAllActive(); },
+            }, h(SettledIcon))),
           h('div', { id: `${sectionId}-${group}`, className: 't3-rows', hidden: !!collapsed[group] },
           !collapsed[group] && groups[group].map(({ id, title, session, placement, remote, machine, state }) => {
             const live = state === 'ongoing';
